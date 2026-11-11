@@ -31,11 +31,44 @@ can see why the schema looks the way it does.
 - **D-async** (spec, 2026-11-08 session). `is_async` / `is_iterator` are typed boolean fields on
   `callable`, NOT new kinds — per the keystone's language-expansion rubric.
 
-## Deferred (NOT in this L1 build)
+## Call graph (L2 — design loop 2026-11-11; spec `docs/design/specs/v2-l2-call-graph.md`)
+
+Additive over L1: `callee` backfill (`null → id`), new `call_graph` edge family,
+`external_symbols{}` map, `is_virtual`/`is_dynamic` call-node fields. Single-repo, no SDK
+surface change. Anchored on codeanalyzer-go L2 + Java/Python SDK models.
+
+- **D-L2-external.** Library/BCL calls kept as `@external` leaf nodes:
+  `callee`/edge `dst` = `can://<ns>/<app>/@external/<assembly-or-ns>/<sig>`; `@external` is
+  language-neutral. Home: `application.external_symbols{id → {id, kind:"external", name,
+  module, signature, parameters, return_type}}`. On by default. Go/Java/Python precedent.
+- **D-L2-dispatch.** Virtual/interface calls bind the **statically-declared member** (one edge
+  per site); typed `is_virtual` marks nominal binding, `is_dynamic` a runtime-value target.
+  CHA/VTA override edges **deferred to L4** (`prov: ["cha"]`/`["vta"]`) — L2 edges are
+  immutable once written, so L2 must not freeze over-approximate edges. Keeps L2 cheap; parity
+  with codeanalyzer-go.
+- **D-L2-prov.** L2 `call_graph` edges carry `prov: ["roslyn"]` (names the resolver, parallel
+  to Go's `["go/types"]`, unprefixed).
+- **D-L2-extmethods.** Extension methods resolve `callee` to the actual **static target**
+  (`Enumerable.Where` → `@external`; project ext method → internal). No marker — a resolved
+  static call.
+- **D-L2-indirect.** Delegate / event / lambda-value invocation: `callee: null` +
+  `is_dynamic`, **no `call_graph` edge** (intentional non-resolution, not a gap). Not resolved
+  to the delegate `Invoke`. L4 points-to may resolve later. Go function-value parity.
+- **D-L2-weight.** One `call_graph` edge per caller→callee pair; `weight` = number of call
+  sites (accumulated). Per-site detail stays in `body` call nodes. Go precedent.
+- **D-L2-gating.** `-a 2 ⇒ -a 1`; backfill + emit + `max_level: 2`, strict superset of `-a 1`.
+  L2 resolver reads `obj/project.assets.json` for package refs (BCL via host TPA as L1). No
+  MSBuild (carries D2).
+- **D-L2-neo4j.** `CS_CALLS {weight, prov}` overlay arrives with L2 (carries D16); keyed on the
+  same `can://` ids; no edge for `null`/`is_dynamic` callees. Full-depth graph regardless of
+  `-a` level.
+
+## Deferred (NOT in the L2 build)
 
 - **D-cfg.** C#-specific CFG edge kinds `await_resume` / `yield_resume` are **deferred to the L3
   design session**, not fixed here.
-- **L2** call-graph resolution (`callee` backfill, `call_graph` edges) — next increment.
+- **Dispatch over-approximation (CHA/VTA).** Override enumeration for virtual/interface calls is
+  **L4** (needs points-to); L2 binds the declared member only (D-L2-dispatch).
 - **L3/L4** — each gated on its own design session (L4 needs a points-to design).
 
 ## Invariants carried from the base spec
