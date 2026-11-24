@@ -6,8 +6,11 @@ namespace Cansharp.Emit.Neo4j;
 /// <summary>
 /// Co-primary Neo4j projection (seam present from day one). Per-language prefixed per D16:
 /// nodes under :CsNode + a kind label; containment as CS_HAS_MODULE / CS_DECLARES /
-/// CS_HAS_METHOD / CS_HAS_FIELD. Always full implemented depth (L1 here). Emits Cypher.
-/// Overlay relationships (CS_CALLS etc.) arrive with L2+.
+/// CS_HAS_METHOD / CS_HAS_FIELD. Always full implemented depth. Emits Cypher.
+///
+/// L2 overlay (D-L2-neo4j): external callees → :CsNode:External nodes; a resolved call_graph edge
+/// → CS_CALLS {weight, prov}. No CS_CALLS for a null/is_dynamic callee (the deferred-edge rule).
+/// Endpoints join on the identical can:// ids used by analysis.json.
 /// </summary>
 public static class Neo4jProjector
 {
@@ -39,8 +42,22 @@ public static class Neo4jProjector
                 }
             }
         }
+
+        // L2 overlay. External callee nodes first (so CS_CALLS never dangles), then edges.
+        foreach (var (_, ext) in app.ExternalSymbols ?? new())
+            sb.AppendLine($"MERGE (e:CsNode:External {{id: {Q(ext.Id)}, name: {Q(ext.Name)}}});");
+
+        foreach (var e in app.CallGraph ?? new())
+        {
+            sb.AppendLine(
+                $"MATCH (s:CsNode {{id: {Q(e.Src)}}}), (d:CsNode {{id: {Q(e.Dst)}}}) " +
+                $"MERGE (s)-[r:CS_CALLS]->(d) SET r.weight = {e.Weight}, r.prov = {QList(e.Prov)};");
+        }
         return sb.ToString();
     }
 
     private static string Q(string s) => "'" + s.Replace("\\", "\\\\").Replace("'", "\\'") + "'";
+
+    private static string QList(IEnumerable<string> xs) =>
+        "[" + string.Join(", ", xs.Select(Q)) + "]";
 }

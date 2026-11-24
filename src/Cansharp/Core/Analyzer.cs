@@ -3,6 +3,7 @@ using Cansharp.Ids;
 using Cansharp.Loading;
 using Cansharp.Options;
 using Cansharp.Schema;
+using Cansharp.SemanticAnalysis.CallGraph;
 using Cansharp.SyntacticAnalysis;
 
 namespace Cansharp.Core;
@@ -44,11 +45,25 @@ public sealed class Analyzer(string version)
             SymbolTable = symbolTable,
         };
 
+        // L2 (-a 2 ⇒ -a 1): resolver call_graph + callee backfill + external_symbols. A pure
+        // overlay on the L1 tree (keystone: L2 grows no depth). Implies L1.
+        int level = Math.Max(1, opts.AnalysisLevel);
+        if (level >= 2)
+        {
+            var l2 = new CallGraphBuilder(canId).Build(symbolTable, built);
+            app = app with
+            {
+                SymbolTable = l2.SymbolTable,
+                CallGraph = l2.Edges.Count > 0 ? l2.Edges : null,
+                ExternalSymbols = l2.Externals.Count > 0 ? l2.Externals : null,
+            };
+        }
+
         app = PassRegistry.RunPipeline(app); // seam: no-op until finders exist
 
         return new AnalysisDocument
         {
-            MaxLevel = 1, // this build implements L1 only
+            MaxLevel = level,
             Analyzer = new AnalyzerInfo { Version = version },
             Application = app,
         };

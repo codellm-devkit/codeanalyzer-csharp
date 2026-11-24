@@ -93,6 +93,34 @@ same callee accumulate into `weight = N`. Matches the keystone's "accumulated on
 semantics and keeps the application-scope list compact. Per-site detail remains visible in the
 `body` `call` nodes. Go precedent.
 
+### D-L2-callsite-context — call node carries `receiver_type` + `is_static_call`
+Amendment (2026-11-11, backend rung) after re-checking the **Java** analyzer against the
+Go-anchored draft. **Both** references carry per-call-site context on the `call` body node —
+Java (`receiver_type`, `method_name`, `is_static_call`, `receiver_expr`, `argument_types`,
+`accessibility`) and Go (`method_name`, `receiver_type`) — which the Go-only first pass missed.
+C# L2 adds the **minimal high-value set**: `receiver_type` (declared type of the receiver; absent
+for static/free calls) and `is_static_call`. Populated at L2 (resolver walk). Rationale: for an
+unresolved or virtual call (a DI-injected `IRepository.Save()`), `receiver_type` is the anchor a
+downstream/L4 pass uses to enumerate implementors — without it every virtual site is an opaque
+dead end in enterprise C# (DI, EF Core, interface-heavy design). The fuller Java set
+(`method_name`, `argument_types`, `accessibility`) is **not** taken now (deferred; revisit if a
+CRUD/visibility consumer needs it).
+
+### D-L2-constructor-calls — record object-creation as call nodes; resolve to `.ctor`
+Amendment (2026-11-11, backend rung). L1 recorded only `InvocationExpressionSyntax`, so `new Foo()`
+(`ObjectCreationExpressionSyntax`) was not a call node — the object-construction graph (DI
+registration, manual `new`, factories) was invisible. **Precedent splits:** Java resolves
+constructor calls and carries `is_constructor_call` (Java shares C#'s explicit-`new`→constructor
+model); Go **dropped** `is_constructor_call` in v2 (in Go, `new`/conversion is an ordinary
+`CallExpr`). C# follows **Java** — the right precedent for the explicit-`new` model. The **L1** call-site walk
+is extended to record `ObjectCreationExpressionSyntax` (and implicit `new()` /
+`ImplicitObjectCreationExpressionSyntax`) as `call` nodes with `callee: null` and the syntactic
+fact `is_constructor_call: true`. This keeps the keystone invariant exact — **body depth grows at
+L1**, L2 remains pure refinement. **L2** then backfills `callee` (the resolved `.ctor` callable id,
+internal or `@external`), `receiver_type`, and emits the `call_graph` edge, exactly as for any
+other call node. L1 output changes (more call nodes); L1 is pre-1.0 and this is the node's correct
+home. Re-runs the L1 gate.
+
 ### D-L2-gating — `-a 2 ⇒ -a 1`, strict superset, assets.json read
 `-a 2` runs L1, then backfills `callee`, emits `call_graph` + `external_symbols`, sets
 `max_level: 2`. Output is a strict superset of `-a 1`. The L2 resolver reads

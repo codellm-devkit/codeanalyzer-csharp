@@ -29,6 +29,62 @@ public sealed record BodyNode
     [JsonPropertyName("arguments")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public List<string>? Arguments { get; init; }
+
+    // D-L2-dispatch: nominal (dispatch-approximate) binding — a virtual/interface/override
+    // call whose callee is the statically-declared member; override enumeration is L4.
+    [JsonPropertyName("is_virtual")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsVirtual { get; init; }
+
+    // D-L2-dispatch / D-L2-indirect: the target is a runtime value (delegate/event/lambda
+    // invocation, dynamic). callee stays null and no call_graph edge is emitted.
+    [JsonPropertyName("is_dynamic")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsDynamic { get; init; }
+
+    // D-L2-callsite-context: the declared type of the call's receiver (absent for static/free
+    // calls). The anchor a downstream/L4 dispatch pass uses to enumerate implementors of an
+    // unresolved virtual call. Populated at L2. Go + Java precedent.
+    [JsonPropertyName("receiver_type")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReceiverType { get; init; }
+
+    // D-L2-callsite-context: the resolved callee is a static member. Populated at L2.
+    [JsonPropertyName("is_static_call")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsStaticCall { get; init; }
+
+    // D-L2-constructor-calls: this call node is a `new X(...)` object creation. A SYNTACTIC fact,
+    // set at L1 (so body depth grows at L1, keystone-faithful); L2 backfills callee to the .ctor id.
+    [JsonPropertyName("is_constructor_call")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsConstructorCall { get; init; }
+}
+
+/// <summary>
+/// D-L2-external: a callee outside the analyzed project (BCL/package). A leaf node at
+/// application scope, referenced by a call node's callee and a call_graph edge dst.
+/// Id: can://&lt;ns&gt;/&lt;app&gt;/@external/&lt;assembly-or-namespace&gt;/&lt;sig&gt; (@external is language-neutral).
+/// </summary>
+public sealed record ExternalSymbol
+{
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("kind")] public string Kind => "external";
+    [JsonPropertyName("name")] public required string Name { get; init; }
+
+    [JsonPropertyName("module")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Module { get; init; }
+
+    [JsonPropertyName("signature")] public required string Signature { get; init; }
+
+    [JsonPropertyName("parameters")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public List<Parameter>? Parameters { get; init; }
+
+    [JsonPropertyName("return_type")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReturnType { get; init; }
 }
 
 public sealed record Parameter
@@ -83,7 +139,12 @@ public sealed record Callable
     // kind ∈ function | method | constructor | initializer | lambda
     [JsonPropertyName("kind")] public required string Kind { get; init; }
     [JsonPropertyName("signature")] public required string Signature { get; init; }
-    [JsonPropertyName("span")] public required Span Span { get; init; }
+
+    // Absent only on an implicit callable (D-L2-implicit-ctor): a compiler-synthesized default
+    // constructor has no source to span. Every explicitly-declared callable carries a span.
+    [JsonPropertyName("span")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Span? Span { get; init; }
 
     [JsonPropertyName("parameters")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

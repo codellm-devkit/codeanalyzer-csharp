@@ -6,7 +6,7 @@ using Cansharp.Options;
 
 // CLI entry (architecture rule: thin). Honors the CLI contract:
 //   stdout = analysis JSON ONLY; stderr = all diagnostics; non-zero exit on flag errors.
-const string Version = "0.1.0";
+const string Version = "0.2.0";
 
 try
 {
@@ -99,8 +99,8 @@ static AnalysisOptions ParseArgs(string[] args, out bool showHelp)
 
     if (level is < 1 or > 4)
         throw new IdentityException($"--analysis-level must be 1..4 (got {level})");
-    if (level > 1)
-        throw new IdentityException($"analysis level {level} is not yet implemented; this build supports -a 1");
+    if (level > 2)
+        throw new IdentityException($"analysis level {level} is not yet implemented; this build supports -a 1 and -a 2");
 
     return new AnalysisOptions
     {
@@ -111,5 +111,5 @@ static AnalysisOptions ParseArgs(string[] args, out bool showHelp)
 
 static string HelpText() =>
     "cansharp — codeanalyzer-csharp (C# → canonical CLDK analysis.json)\n" +
-    "usage: cansharp -i <path> [-o <dir>] [-a 1] [--emit json|neo4j|schema]\n" +
+    "usage: cansharp -i <path> [-o <dir>] [-a 1|2] [--emit json|neo4j|schema]\n" +
     "               [--application <name>] [--namespace <name>] [--include-tests]\n";

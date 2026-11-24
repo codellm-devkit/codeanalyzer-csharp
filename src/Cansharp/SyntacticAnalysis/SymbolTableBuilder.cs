@@ -30,12 +30,16 @@ public sealed class SymbolTableBuilder(CanId canId)
         string? ns = root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>()
             .FirstOrDefault()?.Name.ToString();
 
+        // Every type declaration in the file — INCLUDING nested types (R7: each becomes its own
+        // module.Types entry keyed by its full nested path Outer/Inner). AddType builds the path from
+        // the symbol's ContainingType chain, so a single pass over all declarations suffices.
         foreach (var typeDecl in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
         {
-            // Skip nested types here; AddType recurses into them.
-            if (typeDecl.Ancestors().OfType<BaseTypeDeclarationSyntax>().Any()) continue;
             var (key, node) = AddType(typeDecl, model, moduleId, spans);
-            if (node is not null) types[key] = node;
+            if (node is null) continue;
+            // R4: two partial declarations of the same type in ONE file share a key — MERGE their
+            // members instead of letting the second clobber the first.
+            types[key] = types.TryGetValue(key, out var existing) ? MergeTypes(existing, node) : node;
         }
         foreach (var delDecl in root.DescendantNodes().OfType<DelegateDeclarationSyntax>())
         {
@@ -73,7 +77,9 @@ public sealed class SymbolTableBuilder(CanId canId)
     {
         if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol sym) return (decl.Identifier.Text, null);
 
-        string typeName = NameWithArity(sym);
+        // Full nested path (Outer/Inner) so a nested type gets a distinct, L2-joinable id. For a
+        // top-level type this is just its own name-with-arity.
+        string typeName = TypePath(sym);
         string typeId = canId.Type(moduleId, typeName);
         string kind = TypeKind(decl, sym);
 
@@ -92,12 +98,21 @@ public sealed class SymbolTableBuilder(CanId canId)
                     AddCallable(c, model, typeId, spans, callables); break;
                 case PropertyDeclarationSyntax p:
                     AddProperty(p, model, typeId, spans, fields, callables); break;
+                case IndexerDeclarationSyntax ix:
+                    AddIndexer(ix, model, typeId, spans, callables); break;
                 case EventDeclarationSyntax e:
                     AddEvent(e, model, typeId, spans, fields, callables); break;
                 case FieldDeclarationSyntax f:
                     AddPlainField(f, model, typeId, spans, fields); break;
             }
         }
+
+        // D-L2-implicit-ctor: a type with no explicitly-declared instance constructor gets the
+        // compiler's implicit `.ctor()` as a span-less callable, so `new T()` resolves to an
+        // in-project id (not @external) — matters for enterprise DI. Java-precedent (implicit
+        // callables carry no span). Excludes static/abstract shells and interfaces, and records,
+        // whose primary constructor Roslyn already surfaces.
+        AddImplicitConstructor(sym, decl, typeId, callables);
 
         // D-records: primary-constructor positional parameters.
         List<Parameter>? positional = null;
@@ -208,6 +223,35 @@ public sealed class SymbolTableBuilder(CanId canId)
         callables[sig] = BuildCallable(sym, decl, decl.Body, decl.ExpressionBody, typeId, sig, spans, model);
     }
 
+    // D-L2-implicit-ctor: emit the compiler-synthesized parameterless constructor as a span-less,
+    // body-less callable when the type declares no instance constructor of its own. Keyed by the
+    // one CanId.SignatureOf so `new T()` at L2 backfills to this exact id.
+    private void AddImplicitConstructor(
+        INamedTypeSymbol sym, BaseTypeDeclarationSyntax decl, string typeId,
+        Dictionary<string, Callable> callables)
+    {
+        // Only reference-ish types that can be `new`-ed with no args and declare no ctor.
+        if (sym.IsStatic || sym.IsAbstract || sym.TypeKind == Microsoft.CodeAnalysis.TypeKind.Interface) return;
+        if (decl is InterfaceDeclarationSyntax) return;
+
+        var implicitCtor = sym.InstanceConstructors.FirstOrDefault(
+            c => c.IsImplicitlyDeclared && c.Parameters.Length == 0);
+        if (implicitCtor is null) return;
+
+        string sig = CanId.SignatureOf(implicitCtor);   // ".ctor()"
+        if (callables.ContainsKey(sig)) return;         // defensive: never overwrite a real ctor
+
+        callables[sig] = new Callable
+        {
+            Id = canId.Member(typeId, sig),
+            Kind = "constructor",
+            Signature = sig,
+            Span = null,                                 // implicit callables carry no span (keystone)
+            Modifiers = new List<string> { "implicit" },
+            // no body, no parameters
+        };
+    }
+
     private Callable BuildCallable(
         IMethodSymbol sym, SyntaxNode decl, BlockSyntax? body, ArrowExpressionClauseSyntax? arrow,
         string typeId, string sig, SpanFactory spans, SemanticModel model)
@@ -291,6 +335,75 @@ public sealed class SymbolTableBuilder(CanId canId)
         }
     }
 
+    // R5: an indexer (`this[int i] { get {..} set {..} }`, or expression-bodied `this[..] => expr`)
+    // — its accessor bodies hold call sites. Keyed `this[]#get` / `this[]#set` (one indexer per type
+    // in practice; overloaded indexers would collide but are rare). Mirrors AddProperty; the matching
+    // L2 scope is recovered in CallResolver.AddIndexerScopes so the keyer stays in lockstep.
+    private void AddIndexer(
+        IndexerDeclarationSyntax ix, SemanticModel model, string typeId, SpanFactory spans,
+        Dictionary<string, Callable> callables)
+    {
+        if (model.GetDeclaredSymbol(ix) is not IPropertySymbol sym) return;
+
+        if (ix.ExpressionBody is not null)
+        {
+            callables["this[]#get"] = new Callable
+            {
+                Id = canId.Member(typeId, "this[]#get"),
+                Kind = "method",
+                Signature = "this[]#get",
+                Span = spans.From(ix.ExpressionBody),
+                ReturnType = sym.Type.ToDisplayString(),
+                Body = BuildCallSites(null, ix.ExpressionBody, spans),
+            };
+            return;
+        }
+        foreach (var acc in ix.AccessorList?.Accessors ?? default)
+        {
+            string suffix = acc.Keyword.ValueText switch { "get" => "#get", "set" or "init" => "#set", _ => null! };
+            if (suffix is null) continue;
+            string asig = "this[]" + suffix;
+            callables[asig] = new Callable
+            {
+                Id = canId.Member(typeId, asig),
+                Kind = "method",
+                Signature = asig,
+                Span = spans.From(acc),
+                ReturnType = suffix == "#get" ? sym.Type.ToDisplayString() : "System.Void",
+                Body = BuildCallSites(acc.Body, acc.ExpressionBody, spans),
+            };
+        }
+    }
+
+    // R4: merge two partial declarations of one type (same file) — union their callables and fields.
+    // Later-declaration wins on a key tie (rare; the compiler forbids duplicate members anyway).
+    private static TypeNode MergeTypes(TypeNode a, TypeNode b)
+    {
+        Dictionary<string, T>? Union<T>(Dictionary<string, T>? x, Dictionary<string, T>? y)
+        {
+            if (x is null) return y;
+            if (y is null) return x;
+            var m = new Dictionary<string, T>(x);
+            foreach (var (k, v) in y) m[k] = v;
+            return m;
+        }
+        return a with
+        {
+            Callables = Union(a.Callables, b.Callables),
+            Fields = Union(a.Fields, b.Fields),
+        };
+    }
+
+    // Nested type path within a module: Outer/Inner/... using each level's name-with-arity. Matches
+    // CallResolver.TypePathWithinModule so L1 ids and L2 resolution join exactly.
+    private static string TypePath(INamedTypeSymbol sym)
+    {
+        var parts = new Stack<string>();
+        for (INamedTypeSymbol? t = sym; t is not null; t = t.ContainingType)
+            parts.Push(NameWithArity(t));
+        return string.Join("/", parts);
+    }
+
     private void AddEvent(
         EventDeclarationSyntax e, SemanticModel model, string typeId, SpanFactory spans,
         Dictionary<string, FieldNode> fields, Dictionary<string, Callable> callables)
@@ -336,32 +449,21 @@ public sealed class SymbolTableBuilder(CanId canId)
     }
 
     // Shared invocation collector over one or more syntax scopes (used by ordinary callable
-    // bodies and by the D18 synthesized <Main>$ over top-level statements).
+    // bodies and by the D18 synthesized <Main>$ over top-level statements). Keying is delegated to
+    // CallSiteKeyer so L1 (recording) and L2 (callee backfill) cannot drift.
     private static Dictionary<string, BodyNode>? BuildCallSitesFromNodes(
         IEnumerable<SyntaxNode> scopes, SpanFactory spans)
     {
         var result = new Dictionary<string, BodyNode>();
-        var seenAtPos = new Dictionary<string, int>();
-
-        foreach (var scope in scopes)
-        foreach (var inv in scope.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
+        foreach (var site in CallSiteKeyer.Walk(scopes))
         {
-            var loc = inv.GetLocation().GetLineSpan().StartLinePosition;
-            string baseKey = CanId.BodyLocal(loc.Line + 1, loc.Character + 1);
-            // Chained calls on one line disambiguate with /k (D20 precedent).
-            string key = baseKey;
-            if (seenAtPos.TryGetValue(baseKey, out int k))
-            {
-                k++; seenAtPos[baseKey] = k; key = $"{baseKey}/{k}";
-            }
-            else seenAtPos[baseKey] = 0;
-
-            result[key] = new BodyNode
+            result[site.Key] = new BodyNode
             {
                 Kind = "call",
-                Span = spans.From(inv),
-                Callee = null,                 // the one refinement slot; backfilled at L2
+                Span = spans.From(site.Expression),
+                Callee = null,                       // the one refinement slot; backfilled at L2
                 Arguments = null,
+                IsConstructorCall = site.IsConstructor,  // syntactic fact, known at L1
             };
         }
         return result.Count > 0 ? result : null;

@@ -56,6 +56,27 @@ surface change. Anchored on codeanalyzer-go L2 + Java/Python SDK models.
   to the delegate `Invoke`. L4 points-to may resolve later. Go function-value parity.
 - **D-L2-weight.** One `call_graph` edge per caller→callee pair; `weight` = number of call
   sites (accumulated). Per-site detail stays in `body` call nodes. Go precedent.
+- **D-L2-callsite-context** (amended 2026-11-11, after re-checking the **Java** analyzer). The
+  `call` node also carries `receiver_type` (declared receiver type; absent for static/free calls)
+  and `is_static_call`. Both Go (`method_name`,`receiver_type`) and Java
+  (`receiver_type`,`is_static_call`,…) carry call-site context; the Go-only first draft missed it.
+  `receiver_type` is the anchor a downstream/L4 pass uses to enumerate implementors of an
+  unresolved virtual call — load-bearing for enterprise C# (DI/EF/interfaces). Fuller Java set
+  (`method_name`,`argument_types`,`accessibility`) deferred.
+- **D-L2-constructor-calls** (amended 2026-11-11). Record `ObjectCreationExpressionSyntax` (+
+  implicit `new()`) as `call` nodes; resolve to the `.ctor` callable id (internal) or `@external`;
+  `is_constructor_call: true`; emit a `call_graph` edge. **Follows Java** (explicit-`new`→ctor
+  model); Go dropped `is_constructor_call` in v2 (Go `new` is an ordinary CallExpr). Without this
+  the DI/construction graph is invisible. L1 recorded invocations only — this is the additive fix.
+- **D-L2-implicit-ctor** (amended 2026-11-11, found via the CallGraph.L2 fixture). A type with **no
+  explicitly-declared instance constructor** gets a **synthetic implicit `.ctor()` callable** at L1
+  — span-less (keystone: implicit callables carry no span), no body, `kind: "constructor"`,
+  `modifiers: ["implicit"]`. **Follows Java** (models implicit callables / default constructors).
+  Without it, `new T()` on an in-project type whose ctor is implicit resolves to `@external` (the
+  id isn't in the symbol table) — a pervasive misclassification for enterprise DI, which
+  instantiates via parameterless constructors constantly. L1 change (more callables); L2 then binds
+  `new T()` to the real in-project id and emits an internal edge. Static/abstract/interface types
+  and types that already declare any instance constructor are excluded.
 - **D-L2-gating.** `-a 2 ⇒ -a 1`; backfill + emit + `max_level: 2`, strict superset of `-a 1`.
   L2 resolver reads `obj/project.assets.json` for package refs (BCL via host TPA as L1). No
   MSBuild (carries D2).

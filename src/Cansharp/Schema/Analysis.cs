@@ -18,7 +18,28 @@ public sealed record Application
 
     [JsonPropertyName("symbol_table")] public Dictionary<string, Module> SymbolTable { get; init; } = new();
 
-    // call_graph / param_in / param_out appear at L2 / L4 — omitted at L1.
+    // call_graph appears at L2; param_in / param_out appear at L4 — all omitted when empty.
+    [JsonPropertyName("call_graph")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public List<CallGraphEdge>? CallGraph { get; init; }
+
+    // D-L2-external: library/BCL callees reached from this app, keyed by their @external id.
+    [JsonPropertyName("external_symbols")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public Dictionary<string, ExternalSymbol>? ExternalSymbols { get; init; }
+}
+
+/// <summary>
+/// A call_graph edge (L2): callable → callable, at application scope. Immutable once written
+/// (keystone) — never re-anchored to a statement. weight = number of call sites (D-L2-weight);
+/// prov names the resolver (D-L2-prov: ["roslyn"]).
+/// </summary>
+public sealed record CallGraphEdge
+{
+    [JsonPropertyName("src")] public required string Src { get; init; }
+    [JsonPropertyName("dst")] public required string Dst { get; init; }
+    [JsonPropertyName("prov")] public required List<string> Prov { get; init; }
+    [JsonPropertyName("weight")] public required int Weight { get; init; }
 }
 
 /// <summary>The analysis.json envelope. identity_version:2 is orthogonal to schema_version.</summary>

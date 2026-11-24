@@ -34,6 +34,13 @@ public sealed class CanId
     /// <summary>The application root id: can://&lt;ns&gt;/&lt;app&gt;/csharp</summary>
     public string ApplicationId => _rootPrefix;
 
+    /// <summary>
+    /// The application root WITHOUT the language token: can://&lt;ns&gt;/&lt;app&gt;. The home of the
+    /// language-neutral @external namespace (D-L2-external), so a polyglot app shares one external
+    /// namespace across its analyzers rather than minting csharp/@external, go/@external, ….
+    /// </summary>
+    public string ApplicationRoot => $"{Scheme}{Encode(Namespace)}/{Encode(Application)}";
+
     /// <summary>can://&lt;ns&gt;/&lt;app&gt;/csharp/&lt;file&gt; — file is repo-relative POSIX, never absolute/.. </summary>
     public string Module(string fileKey) => $"{_rootPrefix}/{fileKey}";
 
