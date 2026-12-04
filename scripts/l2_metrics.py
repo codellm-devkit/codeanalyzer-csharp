@@ -62,12 +62,13 @@ def distribution(values):
 
 def all_callables(app):
     """Yield every callable node (id → node) across the symbol table."""
+    def walk(types):
+        for t in (types or {}).values():
+            yield from (t.get("callables") or {}).values()
+            yield from walk(t.get("types"))   # nested types live under their enclosing type
     for module in app.get("symbol_table", {}).values():
-        for t in (module.get("types") or {}).values():
-            for c in (t.get("callables") or {}).values():
-                yield c
-        for c in (module.get("functions") or {}).values():
-            yield c
+        yield from walk(module.get("types"))
+        yield from (module.get("functions") or {}).values()
 
 
 class L2Analyzer:

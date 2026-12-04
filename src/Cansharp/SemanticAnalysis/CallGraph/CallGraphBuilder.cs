@@ -2,7 +2,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Cansharp.Ids;
-using Cansharp.Loading;
+using Cansharp.SyntacticAnalysis;
 using Cansharp.Schema;
 
 namespace Cansharp.SemanticAnalysis.CallGraph;
@@ -13,9 +13,9 @@ namespace Cansharp.SemanticAnalysis.CallGraph;
 ///   2. emit the application-scope `call_graph` edge list,
 ///   3. record library/BCL callees in `external_symbols` (D-L2-external).
 ///
-/// Mirrors codeanalyzer-go's call_graph builder: re-walk the SAME SemanticModels that built the
-/// symbol table, re-derive each call site under the IDENTICAL keying L1 used (CallSiteKeyer), and
-/// resolve via SymbolInfo. Because every id — caller, internal callee, @external callee — is minted
+/// Mirrors codeanalyzer-go's call_graph builder: re-walk the SAME scopes and SemanticModels L1
+/// collected call sites from (the builder's scope index), under the IDENTICAL keying
+/// (CallSiteKeyer), and resolve via SymbolInfo. Because every id — caller, internal callee, @external callee — is minted
 /// through the one CanId builder, a call_graph join is a byte match, never a fuzzy lookup.
 ///
 /// Decisions (see .claude/SCHEMA_DECISIONS.md, spec docs/design/specs/v2-l2-call-graph.md):
@@ -26,7 +26,7 @@ namespace Cansharp.SemanticAnalysis.CallGraph;
 ///   D-L2-weight    one edge per (src,dst); weight = number of call sites.
 /// Never crashes on an unresolved site — leaves callee null, skips the edge (honest gap).
 /// </summary>
-public sealed class CallGraphBuilder(CanId canId)
+public sealed class CallGraphBuilder(CanId canId, TypeIdentity identity)
 {
     private const string Prov = "roslyn";
 
@@ -36,38 +36,28 @@ public sealed class CallGraphBuilder(CanId canId)
         Dictionary<string, ExternalSymbol> Externals);
 
     /// <summary>
-    /// Resolve every call site in <paramref name="symbolTable"/> against the compilation's semantic
-    /// models, returning a new symbol table (callee backfilled), the edge list, and external symbols.
-    /// The input tree is not mutated — records are rebuilt.
+    /// Resolve every call site recorded at L1. <paramref name="scopes"/> is the L1 builder's
+    /// callable-id → body-scope index, so each callable is re-walked over exactly the syntax (and
+    /// with exactly the SemanticModel) L1 keyed its call nodes from. The input tree is not mutated.
     /// </summary>
-    public Result Build(Dictionary<string, Module> symbolTable, CompilationBuilder.Built built)
+    public Result Build(
+        Dictionary<string, Module> symbolTable,
+        IReadOnlyDictionary<string, SymbolTableBuilder.BodyScope> scopes)
     {
-        // Set of all in-project callable ids — separates internal callees (get an edge) from
-        // library callees (recorded in externals, still get an edge to the @external id).
         var knownIds = CollectCallableIds(symbolTable);
-
         var externals = new Dictionary<string, ExternalSymbol>();
-        // (src,dst) → accumulated weight, with first-seen order preserved for determinism.
         var edgeWeight = new Dictionary<(string src, string dst), int>();
         var edgeOrder = new List<(string src, string dst)>();
 
-        // Process files in sorted key order so externals' first-writer content and the edge list
-        // never depend on dictionary iteration order (determinism, Go precedent).
+        // Sorted file order + recursive, ordered type/callable walk: externals' first-writer content
+        // and the edge list never depend on dictionary iteration order (determinism).
         var newTable = new Dictionary<string, Module>(symbolTable.Count);
         foreach (var fileKey in symbolTable.Keys.OrderBy(k => k, StringComparer.Ordinal))
         {
             var module = symbolTable[fileKey];
-            if (!built.ModelByFileKey.TryGetValue(fileKey, out var model))
-            {
-                newTable[fileKey] = module; // no model (shouldn't happen) → leave L1 as-is
-                continue;
-            }
-
-            var resolver = new CallResolver(canId, model, knownIds, externals, Record);
-            newTable[fileKey] = resolver.ResolveModule(module);
+            newTable[fileKey] = module with { Types = ResolveTypes(module.Types)! };
         }
 
-        // Materialize edges in first-seen order.
         var edges = edgeOrder
             .Select(k => new CallGraphEdge
             {
@@ -77,10 +67,30 @@ public sealed class CallGraphBuilder(CanId canId)
                 Weight = edgeWeight[k],
             })
             .ToList();
-
         return new Result(newTable, edges, externals);
 
-        // local: accumulate one edge per (src,dst) pair (D-L2-weight).
+        Dictionary<string, TypeNode>? ResolveTypes(Dictionary<string, TypeNode>? types)
+        {
+            if (types is null) return null;
+            var result = new Dictionary<string, TypeNode>(types.Count);
+            foreach (var (key, type) in types)
+            {
+                Dictionary<string, Callable>? callables = null;
+                if (type.Callables is not null)
+                {
+                    callables = new Dictionary<string, Callable>(type.Callables.Count);
+                    foreach (var (sig, c) in type.Callables)
+                        callables[sig] = c.Body is { Count: > 0 } && scopes.TryGetValue(c.Id, out var sc)
+                            ? new CallResolver(canId, identity, sc.Model, knownIds, externals, Record)
+                                .ResolveCallable(c, sc.Nodes)
+                            : c;
+                }
+                result[key] = type with { Callables = callables, Types = ResolveTypes(type.Types) };
+            }
+            return result;
+        }
+
+        // accumulate one edge per (src,dst) pair (D-L2-weight).
         void Record(string src, string dst)
         {
             var key = (src, dst);
@@ -95,14 +105,17 @@ public sealed class CallGraphBuilder(CanId canId)
         foreach (var module in table.Values)
         {
             foreach (var fn in module.Functions.Values) ids.Add(fn.Id);
-            foreach (var type in module.Types.Values) AddTypeCallables(type, ids);
+            Add(module.Types);
         }
         return ids;
-    }
 
-    private static void AddTypeCallables(TypeNode type, HashSet<string> ids)
-    {
-        if (type.Callables is not null)
-            foreach (var c in type.Callables.Values) ids.Add(c.Id);
+        void Add(Dictionary<string, TypeNode>? types)
+        {
+            foreach (var t in (types ?? new()).Values)
+            {
+                foreach (var c in (t.Callables ?? new()).Values) ids.Add(c.Id);
+                Add(t.Types);
+            }
+        }
     }
 }
