@@ -1,6 +1,6 @@
 # C# analyzer gaps found by the e2e eval
 
-Status: **findings inventory, nothing filed yet.** Input to `planning-cldk-work` (the contract
+Status: **findings inventory.** Planned 2026-12-04 in codellm-devkit/.github#113. Items 1, 5, 6, 7, 8, 14 and 15 are designed as roadmap Group D (codeanalyzer-csharp#2; spec `specs/v2-csharp-type-identity-containment.md` §3 decisions 7–18). The rest are routed per the roadmap. Input to `planning-cldk-work` (the contract
 items) and `maintaining-cldk` (the local items). Found 2026-12-02..04 with `scripts/eval_e2e.sh`
 on branch `l2_call_graph_level`.
 

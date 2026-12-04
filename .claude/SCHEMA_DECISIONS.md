@@ -108,6 +108,20 @@ callable identity), event `#add`/`#remove` accessors (new member-key suffix), en
 primary-constructor and local-function callables, @external ids with the declaring type,
 overload-safe indexer/ref ids, Neo4j label/constraint/property changes.
 
+## C# identity v3, Group D (designed 2026-12-04; spec `docs/design/specs/v2-csharp-type-identity-containment.md` §3 decisions 7–18; codeanalyzer-csharp#2)
+
+Design loop run node by node with the user. Not yet implemented; ships together as `identity_version: 3` in 0.2.0.
+
+- **D-partials.** One type node per cross-file partial type, with `parts[{file,span}]` and member `declared_in`. Owner = the first hand-written declaring file.
+- **D-refsig.** Ref kinds as a keyword prefix in `signatureOf`: `M(ref System.Int32)`.
+- **D-indexer-key.** `this[<param types>]#get` / `#set`.
+- **D-implicit.** A typed `is_implicit` (Java parity) replaces `modifiers:["implicit"]`.
+- **D-primary-ctor.** Primary constructors are source `.ctor(<params>)` callables spanning the parameter list, with the base-argument call sites as their body.
+- **D-initializers.** `<clinit>()` / `<init>()`, kind `initializer`, `is_implicit`, span-less, owning field/property initializer call sites.
+- **D-event-accessors.** Custom `add`/`remove` bodies become `Name#add` / `Name#remove` callables (kind `method`).
+- **D-type-spelling.** The signatureOf spelling applies to every type-valued field. `?` is kept in declaration fields only.
+- **D-supertypes.** `base_types` / `interfaces` stay names until roadmap Group A (a recorded divergence from canonical `id[]`).
+
 ## Deferred (NOT in the L2 build)
 
 - **D-cfg.** C#-specific CFG edge kinds `await_resume` / `yield_resume` are **deferred to the L3
