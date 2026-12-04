@@ -49,4 +49,6 @@ dotnet run --project src/Cansharp -- -i <path> -o /tmp/out -a 2 --emit neo4j
 ```sh
 scripts/eval_l1.sh <path>        # L1 gate: run + -j determinism + schema invariants
 scripts/eval_l2.sh <path>        # L2 gate: + callee resolution, no dangling edges, L1 ⊆ L2 superset
+scripts/eval_e2e.sh [--json-only] <path>   # e2e: analysis.json -> graph.cypher -> Neo4j; projection fidelity,
+                                         # construct probes (fixtures/Constructs.E2E), gaps + design drift
 ```
