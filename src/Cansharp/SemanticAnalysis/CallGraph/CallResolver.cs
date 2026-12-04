@@ -8,170 +8,22 @@ using Cansharp.SyntacticAnalysis;
 namespace Cansharp.SemanticAnalysis.CallGraph;
 
 /// <summary>
-/// Resolves the call sites of one module against its SemanticModel and returns a rebuilt Module
-/// with `callee` backfilled. Walks the same callable scopes L1 recorded (methods/constructors,
-/// non-auto property accessors #get/#set, the synthesized Program/&lt;Main&gt;$) and the same
-/// invocations under the same keys (CallSiteKeyer), so each backfilled callee lands on the exact
-/// L1 body node and every edge endpoint joins by construction.
+/// Resolves the call sites of ONE callable against the SemanticModel of the file its body lives in
+/// and returns the callable with `callee` backfilled. It walks exactly the scopes L1 recorded for
+/// that callable (SymbolTableBuilder.Scopes) under the same keys (CallSiteKeyer), so each
+/// backfilled callee lands on the exact L1 body node. Internal callee ids come from the one
+/// TypeIdentity routine L1 used, so every edge endpoint joins by construction.
 /// </summary>
 internal sealed class CallResolver(
     CanId canId,
+    TypeIdentity identity,
     SemanticModel model,
     HashSet<string> knownIds,
     Dictionary<string, ExternalSymbol> externals,
     Action<string, string> recordEdge)
 {
-    public Module ResolveModule(Module module)
-    {
-        var root = (CompilationUnitSyntax)model.SyntaxTree.GetRoot();
-        string moduleId = module.Id;
-
-        // Rebuild types with resolved callables. Functions are empty for C#, carried as-is.
-        var newTypes = new Dictionary<string, TypeNode>(module.Types.Count);
-        foreach (var (typeKey, type) in module.Types)
-            newTypes[typeKey] = ResolveType(type, root, moduleId);
-
-        return module with { Types = newTypes };
-    }
-
-    private TypeNode ResolveType(TypeNode type, CompilationUnitSyntax root, string moduleId)
-    {
-        if (type.Callables is null || type.Callables.Count == 0) return type;
-
-        // Map each callable id back to the syntax scope(s) whose invocations L1 keyed into its body.
-        var scopeByCallableId = BuildScopeIndex(type, root, moduleId);
-
-        var newCallables = new Dictionary<string, Callable>(type.Callables.Count);
-        foreach (var (sig, callable) in type.Callables)
-        {
-            if (callable.Body is null || callable.Body.Count == 0)
-            {
-                newCallables[sig] = callable;
-                continue;
-            }
-            if (!scopeByCallableId.TryGetValue(callable.Id, out var scopes))
-            {
-                newCallables[sig] = callable; // no scope recovered → leave L1 body as-is
-                continue;
-            }
-            newCallables[sig] = ResolveCallable(callable, scopes);
-        }
-        return type with { Callables = newCallables };
-    }
-
-    /// <summary>
-    /// Reconstruct the callable-id → body-scope map for one type, mirroring SymbolTableBuilder's
-    /// enumeration so keys match. Covers ordinary methods/constructors, non-auto property accessors
-    /// (#get/#set, including expression-bodied getters), and the synthesized Program/&lt;Main&gt;$.
-    /// </summary>
-    private Dictionary<string, List<SyntaxNode>> BuildScopeIndex(
-        TypeNode type, CompilationUnitSyntax root, string moduleId)
-    {
-        var index = new Dictionary<string, List<SyntaxNode>>(StringComparer.Ordinal);
-        string typeId = type.Id;
-
-        // Synthesized Program/<Main>$ over top-level statements (D18): its scope is the globals.
-        if (type.Modifiers is not null && type.Modifiers.Contains("synthesized"))
-        {
-            var globals = root.Members.OfType<GlobalStatementSyntax>().Cast<SyntaxNode>().ToList();
-            const string mainSig = "<Main>$(System.String[])System.Void";
-            index[canId.Member(typeId, mainSig)] = globals;
-            return index;
-        }
-
-        // Find the declaration syntax for this type (matched by its declared symbol's id path is
-        // unnecessary — L1 keyed types by name; we match by span-enclosing declaration).
-        // Match by the FULL nested path (Outer/Inner), same as L1's TypePath — so a nested type's
-        // body scopes are recovered, and a partial type split across declarations in one file has
-        // ALL its declarations walked (no early break).
-        foreach (var decl in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
-        {
-            if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol sym) continue;
-            if (canId.Type(moduleId, TypePathWithinModule(sym)) != typeId) continue;
-
-            foreach (var member in decl.DescendantNodes().OfType<MemberDeclarationSyntax>())
-            {
-                if (member.Parent != decl) continue; // only direct members of THIS declaration
-                switch (member)
-                {
-                    case MethodDeclarationSyntax m:
-                        AddMethodScope(m, typeId, index); break;
-                    case ConstructorDeclarationSyntax c:
-                        AddMethodScope(c, typeId, index); break;
-                    // E7: mirror SymbolTableBuilder — operators, conversions, finalizers.
-                    case OperatorDeclarationSyntax op:
-                        AddMethodScope(op, typeId, index); break;
-                    case ConversionOperatorDeclarationSyntax conv:
-                        AddMethodScope(conv, typeId, index); break;
-                    case DestructorDeclarationSyntax dtor:
-                        AddMethodScope(dtor, typeId, index); break;
-                    case PropertyDeclarationSyntax p:
-                        AddPropertyScopes(p, typeId, index); break;
-                    case IndexerDeclarationSyntax ix:
-                        AddIndexerScopes(ix, typeId, index); break;
-                }
-            }
-            // NO break: a partial type has multiple declarations in one file; all contribute scopes.
-        }
-        return index;
-    }
-
-    private void AddMethodScope(
-        BaseMethodDeclarationSyntax decl, string typeId, Dictionary<string, List<SyntaxNode>> index)
-    {
-        if (model.GetDeclaredSymbol(decl) is not IMethodSymbol sym) return;
-        // The same scope list L1 walked (ctor initializer first, E6) so keys line up exactly.
-        var scopes = SymbolTableBuilder.BodyScopes(decl);
-        if (scopes.Count == 0) return;
-        index[canId.Member(typeId, CanId.SignatureOf(sym))] = scopes;
-    }
-
-    private void AddPropertyScopes(
-        PropertyDeclarationSyntax p, string typeId, Dictionary<string, List<SyntaxNode>> index)
-    {
-        if (model.GetDeclaredSymbol(p) is not IPropertySymbol sym) return;
-
-        // Expression-bodied property `=> expr` is the getter (#get). Auto-properties have no body.
-        if (p.ExpressionBody is not null)
-        {
-            index[canId.Member(typeId, sym.Name + "#get")] = new List<SyntaxNode> { p.ExpressionBody };
-            return;
-        }
-        foreach (var acc in p.AccessorList?.Accessors ?? default)
-        {
-            string? suffix = acc.Keyword.ValueText switch
-            { "get" => "#get", "set" or "init" => "#set", _ => null };
-            if (suffix is null) continue;
-            SyntaxNode? scope = (SyntaxNode?)acc.Body ?? acc.ExpressionBody;
-            if (scope is null) continue; // auto accessor: no body, no call sites
-            index[canId.Member(typeId, sym.Name + suffix)] = new List<SyntaxNode> { scope };
-        }
-    }
-
-    // R5: recover an indexer's accessor scopes under the SAME keys L1 used (this[]#get / this[]#set),
-    // so CallSiteKeyer walks identically on both sides.
-    private void AddIndexerScopes(
-        IndexerDeclarationSyntax ix, string typeId, Dictionary<string, List<SyntaxNode>> index)
-    {
-        if (model.GetDeclaredSymbol(ix) is not IPropertySymbol) return;
-        if (ix.ExpressionBody is not null)
-        {
-            index[canId.Member(typeId, "this[]#get")] = new List<SyntaxNode> { ix.ExpressionBody };
-            return;
-        }
-        foreach (var acc in ix.AccessorList?.Accessors ?? default)
-        {
-            string? suffix = acc.Keyword.ValueText switch
-            { "get" => "#get", "set" or "init" => "#set", _ => null };
-            if (suffix is null) continue;
-            SyntaxNode? scope = (SyntaxNode?)acc.Body ?? acc.ExpressionBody;
-            if (scope is null) continue;
-            index[canId.Member(typeId, "this[]" + suffix)] = new List<SyntaxNode> { scope };
-        }
-    }
-
     /// <summary>Resolve one callable's call sites; rebuild its body with callee backfilled.</summary>
-    private Callable ResolveCallable(Callable callable, List<SyntaxNode> scopes)
+    public Callable ResolveCallable(Callable callable, List<SyntaxNode> scopes)
     {
         var newBody = new Dictionary<string, BodyNode>(callable.Body!.Count);
         // Start from the L1 body (preserves any site we don't re-encounter, unchanged).
@@ -290,30 +142,20 @@ internal sealed class CallResolver(
     }
 
     /// <summary>
-    /// Build the in-project callable id for a method whose declaration is in source, by walking up
-    /// to its containing type and composing module/type/member ids via CanId — the same path L1
-    /// used. Returns null when the method has no source declaration (metadata/library).
+    /// The in-project callable id for a method whose containing type is declared in this analysis,
+    /// via the one TypeIdentity routine (owner module, namespace-qualified and nested type path) —
+    /// the same composition L1 used. Null when the containing type is not in source (library).
     /// </summary>
     private string? TryProjectCallableId(IMethodSymbol method, string sig)
     {
-        var containing = method.ContainingType;
-        if (containing is null) return null;
-
-        // The file key is the method's own declaring file; for an IMPLICIT member (a synthesized
-        // default constructor) the method has no syntax, so fall back to the containing type's
-        // declaration — the type IS in source, which is what "in-project" means here.
-        var methodRefs = method.DeclaringSyntaxReferences;
-        var typeRefs = containing.DeclaringSyntaxReferences;
-        var refForFile = methodRefs.Length > 0 ? methodRefs[0]
-                       : typeRefs.Length > 0 ? typeRefs[0]
-                       : null;
-        if (refForFile is null) return null; // neither method nor type in source → library
-
-        string fileKey = refForFile.SyntaxTree.FilePath; // L1 parsed with path: src.FileKey
-        if (string.IsNullOrEmpty(fileKey)) return null;
-
-        string moduleId = canId.Module(fileKey);
-        string typeId = canId.Type(moduleId, TypePathWithinModule(containing));
+        if (method.ContainingType is not { } containing) return null;
+        // The file the member is written in (for an implicit member, its type's first declaration):
+        // decides the owner when the type is a non-merging duplicate across files.
+        var declRef = method.OriginalDefinition.DeclaringSyntaxReferences.FirstOrDefault()
+                      ?? containing.OriginalDefinition.DeclaringSyntaxReferences.FirstOrDefault();
+        string? preferFile = declRef is null ? null : identity.FileOf(declRef.SyntaxTree)?.FileKey;
+        string? typeId = identity.TypeId(containing, preferFile);
+        if (typeId is null) return null;
 
         // Accessor methods (property get/set) use the #get/#set member key, not SignatureOf.
         string memberSig = method.MethodKind switch
@@ -323,15 +165,6 @@ internal sealed class CallResolver(
             _ => sig,
         };
         return canId.Member(typeId, memberSig);
-    }
-
-    // Nested type path within a module: Outer/Inner/... using each level's name-with-arity.
-    private static string TypePathWithinModule(INamedTypeSymbol type)
-    {
-        var parts = new Stack<string>();
-        for (INamedTypeSymbol? t = type; t is not null; t = t.ContainingType)
-            parts.Push(NameWithArity(t));
-        return string.Join("/", parts);
     }
 
     private string RecordExternal(IMethodSymbol method, string sig)
@@ -383,7 +216,4 @@ internal sealed class CallResolver(
         var exprType = model.GetTypeInfo(inv.Expression).Type;
         return exprType?.TypeKind == TypeKind.Delegate;
     }
-
-    private static string NameWithArity(INamedTypeSymbol sym) =>
-        sym.TypeParameters.Length > 0 ? $"{sym.Name}`{sym.TypeParameters.Length}" : sym.Name;
 }

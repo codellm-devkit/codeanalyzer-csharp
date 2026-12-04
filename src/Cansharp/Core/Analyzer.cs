@@ -25,16 +25,18 @@ public sealed class Analyzer(string version)
 
         var loaded = new ProjectLoader(opts.Input, opts.SkipTests).Load();
         var built = new CompilationBuilder().Build(loaded);
-        var builder = new SymbolTableBuilder(canId);
+
+        // One FileContext per parsed file, and the one type-identity routine over all of them
+        // (spec §4.7: a type's owner module is decided across files).
+        var files = built.Files.Select(f => new FileContext(
+            f.Source.FileKey, f.Tree, built.ModelByFileKey[f.Source.FileKey], new SpanFactory(f.Text),
+            f.Text, f.AssemblyName, TypeIdentity.IsGeneratedFile(f.Source.FileKey, f.Text))).ToList();
+        var typeIdentity = new TypeIdentity(canId, files);
+        var builder = new SymbolTableBuilder(canId, typeIdentity);
 
         var symbolTable = new Dictionary<string, Module>();
-        foreach (var file in built.Files)
-        {
-            var model = built.ModelByFileKey[file.Source.FileKey];
-            // Per-project assembly name on the module (spec D4: `project` field).
-            var module = builder.BuildModule(file, model, file.AssemblyName);
-            symbolTable[file.Source.FileKey] = module;
-        }
+        foreach (var file in files)
+            symbolTable[file.FileKey] = builder.BuildModule(file);
 
         var app = new Application
         {
@@ -50,7 +52,7 @@ public sealed class Analyzer(string version)
         int level = Math.Max(1, opts.AnalysisLevel);
         if (level >= 2)
         {
-            var l2 = new CallGraphBuilder(canId).Build(symbolTable, built);
+            var l2 = new CallGraphBuilder(canId, typeIdentity).Build(symbolTable, builder.Scopes);
             app = app with
             {
                 SymbolTable = l2.SymbolTable,

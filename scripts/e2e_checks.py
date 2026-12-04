@@ -320,7 +320,9 @@ def check_heuristics(doc):
             for c in (t.get("callables") or {}).values():
                 if c["signature"] == ".cctor()" and c["kind"] != "constructor":
                     tally["static_ctor_kind_method"] += 1
-                raw = m.get("source", "").encode("utf-8")
+                di = c.get("declared_in")
+                raw = (app["symbol_table"][di]["source"] if di in app["symbol_table"]
+                       else m.get("source", "")).encode("utf-8")
                 for b in (c.get("body") or {}).values():
                     tally["call_sites"] += 1
                     lo, hi = b["span"]["bytes"]
@@ -345,7 +347,8 @@ def check_heuristics(doc):
     for fk, m in app.get("symbol_table", {}).items():
         for key, t, _ in iter_types(m.get("types"), m["id"], m["id"]):
             if "partial" in (t.get("modifiers") or []):
-                split[(t.get("namespace"), key)].add(fk)
+                # same-named types in different projects (e.g. each service's Program) are distinct
+                split[(m.get("project"), t.get("namespace"), key)].add(fk)
     tally["partial_types_split_across_files"] = sum(1 for v in split.values() if len(v) > 1)
 
     def gap(key, cond, msg):
@@ -394,17 +397,25 @@ def run_probes(doc, probes_path):
     spec = json.load(open(probes_path, encoding="utf-8"))
     st = doc["application"]["symbol_table"]
 
-    def find_type(tkey, file=None):
+    def find_type(tpath, file=None):
+        """tpath = top-level key, then nested keys joined by '/' (e.g. 'A.Outer/Inner')."""
+        def walk(types, prefix):
+            for key, t in (types or {}).items():
+                path = f"{prefix}/{key}" if prefix else key
+                yield path, t
+                yield from walk(t.get("types"), path)
         for fk, m in st.items():
             if file and fk != file:
                 continue
-            for key, t, _ in iter_types(m.get("types"), m["id"], m["id"]):
-                if key == tkey:
+            for path, t in walk(m.get("types"), ""):
+                if path == tpath:
                     return fk, m, t
         return None, None, None
 
-    def call_text(m, b):
-        raw = m["source"].encode("utf-8")
+    def call_text(m, b, owner=None):
+        # declared_in (spec §4.7): the call's span indexes the declaring file's source.
+        di = owner.get("declared_in") if owner else None
+        raw = (st[di]["source"] if di in st else m["source"]).encode("utf-8")
         lo, hi = b["span"]["bytes"]
         return raw[lo:hi].decode("utf-8", "replace")
 
@@ -423,7 +434,7 @@ def run_probes(doc, probes_path):
             for m in st.values():
                 for _, t, _ in iter_types(m.get("types"), m["id"], m["id"]):
                     for c in (t.get("callables") or {}).values():
-                        n += sum(1 for b in (c.get("body") or {}).values() if call_text(m, b) == p["text"])
+                        n += sum(1 for b in (c.get("body") or {}).values() if call_text(m, b, c) == p["text"])
             return n >= p["min"], f"{n} call nodes"
         if ck == "callable_kind_any":
             n = sum(1 for c in all_callables(doc) if c["kind"] == p["kind"])
@@ -488,7 +499,7 @@ def run_probes(doc, probes_path):
             key = p.get("flag") or p.get("attr")
             return bool(prm.get(key)), f"{key}={prm.get(key)}"
         if ck.startswith("call"):
-            hits = [b for b in (c.get("body") or {}).values() if call_text(m, b) == p["text"]]
+            hits = [b for b in (c.get("body") or {}).values() if call_text(m, b, c) == p["text"]]
             if ck == "call" and p["callee"] == "absent":
                 return not hits, f"{len(hits)} call nodes for `{p['text']}`"
             if not hits:

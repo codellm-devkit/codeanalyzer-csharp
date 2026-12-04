@@ -4,218 +4,236 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Cansharp.Ids;
-using Cansharp.Loading;
 using Cansharp.Schema;
 
 namespace Cansharp.SyntacticAnalysis;
 
 /// <summary>
 /// L1 symbol-table builder. Cohesive unit split by node kind (architecture rule 2):
-/// BuildModule → AddType → AddCallable / AddField → AddCallSites. One SemanticModel-backed
-/// context shared via fields. Encodes the locked C# decisions (records, delegates,
-/// property/event → field + #get/#set, ref_kind, is_async/is_iterator).
+/// BuildModule → BuildType (recursive, symbol-driven) → AddCallable / AddField → call sites.
+///
+/// Types are built per SYMBOL, not per declaration (spec §4.2–4.3, §4.7): a type is emitted once,
+/// under its owner module (TypeIdentity), gathering the members of every declaration — in any file
+/// — and its nested types recursively into <c>types{}</c>. Members written outside the owner file
+/// carry <c>declared_in</c> and spans into that file.
+///
+/// Every callable body's syntax scopes are recorded in <see cref="Scopes"/> (keyed by callable id,
+/// with the SemanticModel of the file they live in), so the L2 resolver walks exactly what L1
+/// walked: call-site keys are in lockstep by construction.
 /// </summary>
-public sealed class SymbolTableBuilder(CanId canId)
+public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
 {
-    public Module BuildModule(CompilationBuilder.ParsedFile file, SemanticModel model, string assemblyName)
-    {
-        var spans = new SpanFactory(file.Text);
-        var root = (CompilationUnitSyntax)file.Tree.GetRoot();
-        var moduleId = canId.Module(file.Source.FileKey);
+    public readonly record struct BodyScope(List<SyntaxNode> Nodes, SemanticModel Model);
 
+    /// <summary>callable id → the scopes its body call sites were collected from (L1 → L2 handoff).</summary>
+    public Dictionary<string, BodyScope> Scopes { get; } = new(StringComparer.Ordinal);
+
+    // Where a member is being read from: its file (model + spans), its type id, and declared_in.
+    private readonly record struct Ctx(FileContext File, string TypeId, string? DeclaredIn)
+    {
+        public SemanticModel Model => File.Model;
+        public SpanFactory Spans => File.Spans;
+    }
+
+    public Module BuildModule(FileContext file)
+    {
+        var root = (CompilationUnitSyntax)file.Tree.GetRoot();
+        var moduleId = canId.Module(file.FileKey);
         var types = new Dictionary<string, TypeNode>();
-        var functions = new Dictionary<string, Callable>();
 
         // Primary namespace of the file (first declared, else global). D10: a string field.
         string? ns = root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>()
             .FirstOrDefault()?.Name.ToString();
 
-        // Every type declaration in the file — INCLUDING nested types (R7: each becomes its own
-        // module.Types entry keyed by its full nested path Outer/Inner). AddType builds the path from
-        // the symbol's ContainingType chain, so a single pass over all declarations suffices.
-        foreach (var typeDecl in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
+        // Top-level type symbols declared in this file, once each, and only where this file owns
+        // them (§4.7). Nested types are built by their enclosing type, never here.
+        var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        foreach (var decl in root.DescendantNodes().Where(n => n is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax))
         {
-            var (key, node) = AddType(typeDecl, model, moduleId, spans);
-            if (node is null) continue;
-            // R4: two partial declarations of the same type in ONE file share a key — MERGE their
-            // members instead of letting the second clobber the first.
-            types[key] = types.TryGetValue(key, out var existing) ? MergeTypes(existing, node) : node;
-        }
-        foreach (var delDecl in root.DescendantNodes().OfType<DelegateDeclarationSyntax>())
-        {
-            var (key, node) = AddDelegate(delDecl, model, moduleId, spans);
-            if (node is not null) types[key] = node;
+            if (file.Model.GetDeclaredSymbol(decl) is not INamedTypeSymbol sym) continue;
+            if (sym.ContainingType is not null || !seen.Add(sym)) continue;
+            if (identity.Merges(sym))
+            {
+                if (identity.OwnerFileKey(sym) != file.FileKey) continue;
+                types[TypeIdentity.Key(sym)] = BuildType(sym, identity.TypeId(sym)!, file.FileKey, restrictFile: null);
+            }
+            else // duplicate non-partial declarations: this file's declaration(s) only, owned here
+                types[TypeIdentity.Key(sym)] = BuildType(sym, identity.TypeId(sym, file.FileKey)!, file.FileKey, restrictFile: file.FileKey);
         }
 
-        // D18: top-level statements synthesize a `Program` type with a `<Main>$` callable.
-        // The compiler wraps a top-level-statement file in exactly this shape; without it the
-        // file's entire body (DI wiring, middleware, endpoint mapping) is invisible.
+        // D18: top-level statements synthesize a `Program` type with a `<Main>$` callable — unless
+        // the project also declares `partial class Program`: then it is that one type (§4.7), and its
+        // node (built by its owner) carries <Main>$ with declared_in.
         var globals = root.Members.OfType<GlobalStatementSyntax>().ToList();
-        if (globals.Count > 0)
+        var program = globals.Count > 0 ? TypeIdentity.TopLevelProgram(file) : null;
+        if (globals.Count > 0 && (program is null || identity.Declarations(program).Count == 0))
         {
-            var (progKey, progNode) = SynthesizeProgram(globals, moduleId, spans, model);
-            types[progKey] = progNode;
+            var main = SynthesizeMain(globals, canId.Type(moduleId, "Program"), file, declaredIn: null);
+            types["Program"] = types.TryGetValue("Program", out var declared)
+                ? declared with { Callables = With(declared.Callables, main) }
+                : new TypeNode
+                {
+                    Id = canId.Type(moduleId, "Program"),
+                    Kind = "class",
+                    Span = main.Span!,
+                    Modifiers = new List<string> { "synthesized" },
+                    Callables = new Dictionary<string, Callable> { [main.Signature] = main },
+                };
         }
 
         return new Module
         {
             Id = moduleId,
             Namespace = ns,
-            Project = assemblyName,
+            Project = file.AssemblyName,
             Source = file.Text,
             Imports = CollectImports(root),
             Types = types,
-            Functions = functions, // empty for C# (every callable has a containing type)
+            Functions = new Dictionary<string, Callable>(), // empty for C# (every callable has a type)
             ContentHash = ContentHash(file.Text),
         };
     }
 
+    private static Dictionary<string, Callable> With(Dictionary<string, Callable>? xs, Callable c)
+    {
+        var d = xs is null ? new Dictionary<string, Callable>() : new Dictionary<string, Callable>(xs);
+        d[c.Signature] = c;
+        return d;
+    }
+
     // ---- types ----
 
-    private (string key, TypeNode? node) AddType(
-        BaseTypeDeclarationSyntax decl, SemanticModel model, string moduleId, SpanFactory spans)
+    /// <summary>
+    /// Build one type node from ALL its declarations (same file or not), with nested types
+    /// recursively under it. <paramref name="ownerFileKey"/> is the module the node lives in.
+    /// </summary>
+    private TypeNode BuildType(INamedTypeSymbol sym, string typeId, string ownerFileKey, string? restrictFile)
     {
-        if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol sym) return (decl.Identifier.Text, null);
+        var decls = identity.Declarations(sym, restrictFile);
+        var (primaryDecl, primaryFile) = decls.FirstOrDefault(d => d.File.FileKey == ownerFileKey) is { Decl: not null } p
+            ? p : decls[0];
+        string? typeDeclaredIn = primaryFile.FileKey != ownerFileKey ? primaryFile.FileKey : null;
 
-        // Full nested path (Outer/Inner) so a nested type gets a distinct, L2-joinable id. For a
-        // top-level type this is just its own name-with-arity.
-        string typeName = TypePath(sym);
-        string typeId = canId.Type(moduleId, typeName);
-        string kind = TypeKind(decl, sym);
+        if (primaryDecl is DelegateDeclarationSyntax del)
+            return BuildDelegate(sym, del, typeId, primaryFile, typeDeclaredIn);
 
         var callables = new Dictionary<string, Callable>();
         var fields = new Dictionary<string, FieldNode>();
+        var nested = new Dictionary<string, TypeNode>();
+        var nestedSeen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var modifiers = new List<string>();
+        var decorators = new List<Decorator>();
+        List<Parameter>? positional = null;
 
-        foreach (var member in decl.DescendantNodes().OfType<MemberDeclarationSyntax>())
+        foreach (var (declNode, file) in decls)
         {
-            // Only direct members of THIS type.
-            if (member.Parent != decl) continue;
-            switch (member)
+            var decl = (BaseTypeDeclarationSyntax)declNode;
+            var ctx = new Ctx(file, typeId, file.FileKey != ownerFileKey ? file.FileKey : null);
+            foreach (var m in decl.Modifiers.Select(t => t.ValueText))
+                if (!modifiers.Contains(m)) modifiers.Add(m);
+            decorators.AddRange(Attributes(decl.AttributeLists, file.Spans) ?? new());
+            if (positional is null && decl is RecordDeclarationSyntax { ParameterList: { } pl })
+                positional = pl.Parameters.Select(pp => ToParameter(pp, file.Model, file.Spans)).ToList();
+
+            foreach (var member in decl.ChildNodes().OfType<MemberDeclarationSyntax>())
             {
-                case MethodDeclarationSyntax m:
-                    AddCallable(m, model, typeId, spans, callables); break;
-                case ConstructorDeclarationSyntax c:
-                    AddCallable(c, model, typeId, spans, callables); break;
-                // E7: operators, conversion operators and finalizers are ordinary methods to the
-                // CLR (op_Addition, op_Implicit, Finalize) — same id formatter, bodies walked.
-                case OperatorDeclarationSyntax op:
-                    AddCallable(op, model, typeId, spans, callables); break;
-                case ConversionOperatorDeclarationSyntax conv:
-                    AddCallable(conv, model, typeId, spans, callables); break;
-                case DestructorDeclarationSyntax dtor:
-                    AddCallable(dtor, model, typeId, spans, callables); break;
-                case PropertyDeclarationSyntax p:
-                    AddProperty(p, model, typeId, spans, fields, callables); break;
-                case IndexerDeclarationSyntax ix:
-                    AddIndexer(ix, model, typeId, spans, callables); break;
-                case EventDeclarationSyntax e:
-                    AddEvent(e, model, typeId, spans, fields, callables); break;
-                case FieldDeclarationSyntax f:
-                    AddPlainField(f, model, typeId, spans, fields); break;
-                // E1: `event T X, Y;` — the common event form (EventFieldDeclarationSyntax is a
-                // sibling of FieldDeclarationSyntax, not a subtype).
-                case EventFieldDeclarationSyntax ef:
-                    AddFieldLikeEvent(ef, model, typeId, spans, fields); break;
+                switch (member)
+                {
+                    case MethodDeclarationSyntax m: AddCallable(m, ctx, callables); break;
+                    case ConstructorDeclarationSyntax c: AddCallable(c, ctx, callables); break;
+                    // E7: operators, conversions and finalizers are ordinary CLR methods.
+                    case OperatorDeclarationSyntax op: AddCallable(op, ctx, callables); break;
+                    case ConversionOperatorDeclarationSyntax conv: AddCallable(conv, ctx, callables); break;
+                    case DestructorDeclarationSyntax dtor: AddCallable(dtor, ctx, callables); break;
+                    case PropertyDeclarationSyntax pr: AddProperty(pr, ctx, fields, callables); break;
+                    case IndexerDeclarationSyntax ix: AddIndexer(ix, ctx, callables); break;
+                    case EventDeclarationSyntax e: AddEvent(e, ctx, fields); break;
+                    case FieldDeclarationSyntax f: AddPlainField(f, ctx, fields); break;
+                    case EventFieldDeclarationSyntax ef: AddFieldLikeEvent(ef, ctx, fields); break;
+                    // §4.3: a nested type lives under its enclosing type, once per symbol.
+                    case BaseTypeDeclarationSyntax or DelegateDeclarationSyntax:
+                        if (file.Model.GetDeclaredSymbol(member) is INamedTypeSymbol ns && nestedSeen.Add(ns))
+                        {
+                            string key = TypeIdentity.Key(ns);
+                            nested[key] = BuildType(ns, canId.Type(typeId, CanId.Encode(key)), ownerFileKey, restrictFile);
+                        }
+                        break;
+                }
             }
         }
 
-        // D-L2-implicit-ctor: a type with no explicitly-declared instance constructor gets the
-        // compiler's implicit `.ctor()` as a span-less callable, so `new T()` resolves to an
-        // in-project id (not @external) — matters for enterprise DI. Java-precedent (implicit
-        // callables carry no span). Excludes static/abstract shells and interfaces, and records,
-        // whose primary constructor Roslyn already surfaces.
-        AddImplicitConstructor(sym, decl, typeId, callables);
+        // A declared `partial class Program` also owns the project's top-level statements.
+        foreach (var tls in identity.TopLevelStatementFiles(sym))
+        {
+            if (restrictFile is not null && tls.FileKey != restrictFile) continue;
+            var globals = ((CompilationUnitSyntax)tls.Tree.GetRoot()).Members.OfType<GlobalStatementSyntax>().ToList();
+            var main = SynthesizeMain(globals, typeId, tls, tls.FileKey != ownerFileKey ? tls.FileKey : null);
+            callables[main.Signature] = main;
+        }
 
-        // D-records: primary-constructor positional parameters.
-        List<Parameter>? positional = null;
-        if (decl is RecordDeclarationSyntax { ParameterList: { } pl })
-            positional = pl.Parameters.Select(pp => ToParameter(pp, model, spans)).ToList();
+        AddImplicitConstructor(sym, typeId, callables);
 
-        var node = new TypeNode
+        return new TypeNode
         {
             Id = typeId,
-            Kind = kind,
-            Span = spans.From(decl),
+            Kind = TypeKind((BaseTypeDeclarationSyntax)primaryDecl),
+            Span = primaryFile.Spans.From(primaryDecl),
             BaseTypes = BaseTypeIds(sym),
             Interfaces = InterfaceIds(sym),
-            Modifiers = Modifiers(decl.Modifiers),
-            Decorators = Attributes(decl.AttributeLists, spans),
+            Modifiers = modifiers.Count > 0 ? modifiers : null,
+            Decorators = decorators.Count > 0 ? decorators : null,
             PositionalParameters = positional,
+            // §4.7: every declaration site, only when there is more than one.
+            Parts = decls.Count > 1
+                ? decls.Select(d => new TypePart { File = d.File.FileKey, Span = d.File.Spans.From(d.Decl) }).ToList()
+                : null,
             Namespace = sym.ContainingNamespace?.ToDisplayString(),
             Callables = callables.Count > 0 ? callables : null,
             Fields = fields.Count > 0 ? fields : null,
+            Types = nested.Count > 0 ? nested : null,
+            DeclaredIn = typeDeclaredIn,
         };
-        return (typeName, node);
     }
 
     // D-delegate: a named function-type declared at type scope.
-    private (string key, TypeNode? node) AddDelegate(
-        DelegateDeclarationSyntax decl, SemanticModel model, string moduleId, SpanFactory spans)
+    private static TypeNode BuildDelegate(
+        INamedTypeSymbol sym, DelegateDeclarationSyntax decl, string typeId, FileContext file, string? declaredIn)
     {
-        if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol sym) return (decl.Identifier.Text, null);
-        string name = NameWithArity(sym);
-        string ret = decl.ReturnType.ToString();
-        string invoke = $"({string.Join(",", decl.ParameterList.Parameters.Select(p => p.Type?.ToString() ?? "?"))})->{ret}";
-        var node = new TypeNode
+        string invoke = $"({string.Join(",", decl.ParameterList.Parameters.Select(p => p.Type?.ToString() ?? "?"))})->{decl.ReturnType}";
+        return new TypeNode
         {
-            Id = canId.Type(moduleId, name),
+            Id = typeId,
             Kind = "delegate",
-            Span = spans.From(decl),
+            Span = file.Spans.From(decl),
             Modifiers = Modifiers(decl.Modifiers),
             InvokeSignature = invoke,
             Namespace = sym.ContainingNamespace?.ToDisplayString(),
+            DeclaredIn = declaredIn,
         };
-        return (name, node);
     }
 
-    // D18: synthesize the compiler's Program/<Main>$ wrapper for a top-level-statement file.
-    private (string key, TypeNode node) SynthesizeProgram(
-        List<GlobalStatementSyntax> globals, string moduleId, SpanFactory spans, SemanticModel model)
+    // D18: the compiler's Program/<Main>$ entrypoint over a file's top-level statements.
+    private Callable SynthesizeMain(List<GlobalStatementSyntax> globals, string typeId, FileContext file, string? declaredIn)
     {
-        const string typeName = "Program";
         const string sig = "<Main>$(System.String[])System.Void";
-        string typeId = canId.Type(moduleId, typeName);
-
-        // One synthetic span covering the whole run of top-level statements.
-        var firstLoc = globals[0].GetLocation();
-        var lastLoc = globals[^1].GetLocation();
-        var mainSpan = SynthSpan(firstLoc, lastLoc, spans);
-
-        var body = BuildCallSitesFromNodes(globals, spans, model);
-
-        var main = new Callable
+        var s = file.Spans.From(globals[0].GetLocation());
+        var e = file.Spans.From(globals[^1].GetLocation());
+        string id = canId.Member(typeId, sig);
+        return new Callable
         {
-            Id = canId.Member(typeId, sig),
+            Id = id,
             Kind = "method",
             Signature = sig,
-            Span = mainSpan,
+            Span = new Schema.Span { Start = s.Start, End = e.End, Bytes = new[] { s.Bytes[0], e.Bytes[1] } },
             ReturnType = "System.Void",
-            Modifiers = new List<string> { "static" }, // the synthesized entrypoint
-            Body = body,
+            Modifiers = new List<string> { "static" },
+            DeclaredIn = declaredIn,
+            Body = Body(id, globals.Cast<SyntaxNode>().ToList(), file),
         };
-
-        var node = new TypeNode
-        {
-            Id = typeId,
-            Kind = "class",
-            Span = mainSpan,
-            Modifiers = new List<string> { "synthesized" }, // marks the compiler-synthesized wrapper
-            Callables = new Dictionary<string, Callable> { [sig] = main },
-        };
-        return (typeName, node);
     }
 
-    private static Schema.Span SynthSpan(
-        Microsoft.CodeAnalysis.Location first, Microsoft.CodeAnalysis.Location last, SpanFactory spans)
+    private static string TypeKind(BaseTypeDeclarationSyntax decl) => decl switch
     {
-        var s = spans.From(first);
-        var e = spans.From(last);
-        return new Schema.Span { Start = s.Start, End = e.End, Bytes = new[] { s.Bytes[0], e.Bytes[1] } };
-    }
-
-    private static string TypeKind(BaseTypeDeclarationSyntax decl, INamedTypeSymbol sym) => decl switch
-    {
-        // D-records: record / record_struct as first-class kinds.
         RecordDeclarationSyntax r =>
             r.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword) ? "record_struct" : "record",
         StructDeclarationSyntax => "struct",
@@ -226,34 +244,27 @@ public sealed class SymbolTableBuilder(CanId canId)
 
     // ---- callables ----
 
-    private void AddCallable(
-        BaseMethodDeclarationSyntax decl, SemanticModel model, string typeId,
-        SpanFactory spans, Dictionary<string, Callable> callables)
+    private void AddCallable(BaseMethodDeclarationSyntax decl, Ctx ctx, Dictionary<string, Callable> callables)
     {
-        if (model.GetDeclaredSymbol(decl) is not IMethodSymbol sym) return;
+        if (ctx.Model.GetDeclaredSymbol(decl) is not IMethodSymbol sym) return;
+        // A partial method's defining declaration yields to its implementation (which has the body).
+        if (sym.IsPartialDefinition && sym.PartialImplementationPart is not null) return;
         string sig = CanId.SignatureOf(sym);
-        callables[sig] = BuildCallable(sym, decl, decl.Body, decl.ExpressionBody, typeId, sig, spans, model);
+        callables[sig] = BuildCallable(sym, decl, ctx, sig);
     }
 
-    // D-L2-implicit-ctor: emit the compiler-synthesized parameterless constructor as a span-less,
-    // body-less callable when the type declares no instance constructor of its own. Keyed by the
-    // one CanId.SignatureOf so `new T()` at L2 backfills to this exact id.
-    private void AddImplicitConstructor(
-        INamedTypeSymbol sym, BaseTypeDeclarationSyntax decl, string typeId,
-        Dictionary<string, Callable> callables)
+    // D-L2-implicit-ctor: the compiler-synthesized parameterless constructor, once per type.
+    private void AddImplicitConstructor(INamedTypeSymbol sym, string typeId, Dictionary<string, Callable> callables)
     {
-        // Only reference-ish types that can be `new`-ed with no args and declare no ctor.
-        // E2: enums are not new-able through a constructor; Roslyn still reports one, skip it.
+        // E2: enums are not new-able through a constructor; interfaces/static/abstract have none.
         if (sym.IsStatic || sym.IsAbstract
             || sym.TypeKind is Microsoft.CodeAnalysis.TypeKind.Interface or Microsoft.CodeAnalysis.TypeKind.Enum) return;
-        if (decl is InterfaceDeclarationSyntax) return;
 
-        var implicitCtor = sym.InstanceConstructors.FirstOrDefault(
-            c => c.IsImplicitlyDeclared && c.Parameters.Length == 0);
+        var implicitCtor = sym.InstanceConstructors.FirstOrDefault(c => c.IsImplicitlyDeclared && c.Parameters.Length == 0);
         if (implicitCtor is null) return;
 
         string sig = CanId.SignatureOf(implicitCtor);   // ".ctor()"
-        if (callables.ContainsKey(sig)) return;         // defensive: never overwrite a real ctor
+        if (callables.ContainsKey(sig)) return;         // never overwrite a real ctor
 
         callables[sig] = new Callable
         {
@@ -262,236 +273,158 @@ public sealed class SymbolTableBuilder(CanId canId)
             Signature = sig,
             Span = null,                                 // implicit callables carry no span (keystone)
             Modifiers = new List<string> { "implicit" },
-            // no body, no parameters
         };
     }
 
-    private Callable BuildCallable(
-        IMethodSymbol sym, SyntaxNode decl, BlockSyntax? body, ArrowExpressionClauseSyntax? arrow,
-        string typeId, string sig, SpanFactory spans, SemanticModel model)
+    private Callable BuildCallable(IMethodSymbol sym, BaseMethodDeclarationSyntax decl, Ctx ctx, string sig)
     {
-        bool isIterator = body is not null && body.DescendantNodes()
-            .OfType<YieldStatementSyntax>().Any();
-
-        // E3: instance and static constructors are both kind "constructor".
-        bool isCtor = sym.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor;
-        var method = decl as BaseMethodDeclarationSyntax;
+        bool isIterator = decl.Body is not null && decl.Body.DescendantNodes().OfType<YieldStatementSyntax>().Any();
+        bool isCtor = sym.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor;   // E3
+        string id = canId.Member(ctx.TypeId, sig);
         return new Callable
         {
-            Id = canId.Member(typeId, sig),
+            Id = id,
             Kind = isCtor ? "constructor" : "method",
             Signature = sig,
-            Span = spans.From(decl),
-            Parameters = sym.Parameters.Select(p => ToParameter(p)).ToList() is { Count: > 0 } ps ? ps : null,
+            Span = ctx.Spans.From(decl),
+            Parameters = sym.Parameters.Select(ToParameter).ToList() is { Count: > 0 } ps ? ps : null,
             ReturnType = isCtor ? null : sym.ReturnType.ToDisplayString(),
-            Modifiers = Modifiers(method?.Modifiers ?? default),
-            // E5: method/constructor attributes ([HttpGet], [Fact], ...) — the existing slot.
-            Decorators = method is null ? null : Attributes(method.AttributeLists, spans),
+            Modifiers = Modifiers(decl.Modifiers),
+            Decorators = Attributes(decl.AttributeLists, ctx.Spans),   // E5
             IsAsync = sym.IsAsync,
             IsIterator = isIterator,
-            Body = BuildCallSitesFromNodes(BodyScopes(decl), spans, model),
+            DeclaredIn = ctx.DeclaredIn,
+            Body = Body(id, BodyScopes(decl), ctx.File),
         };
     }
 
     // ---- fields / properties / events (D-props) ----
 
-    private void AddProperty(
-        PropertyDeclarationSyntax p, SemanticModel model, string typeId, SpanFactory spans,
+    private void AddProperty(PropertyDeclarationSyntax p, Ctx ctx,
         Dictionary<string, FieldNode> fields, Dictionary<string, Callable> callables)
     {
-        if (model.GetDeclaredSymbol(p) is not IPropertySymbol sym) return;
+        if (ctx.Model.GetDeclaredSymbol(p) is not IPropertySymbol sym) return;
 
-        // An expression-bodied property (`public string P => expr;`) is a getter with a body —
-        // NOT an auto-property. Auto = has an AccessorList whose accessors all have no body.
+        // `=> expr` is a getter with a body, NOT an auto-property.
         bool isExpressionBodied = p.ExpressionBody is not null;
         bool isAuto = !isExpressionBodied
             && (p.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) ?? false);
 
         fields[sym.Name] = new FieldNode
         {
-            Id = canId.Member(typeId, sym.Name),
+            Id = canId.Member(ctx.TypeId, sym.Name),
             Kind = "property",
             Type = sym.Type.ToDisplayString(),
             Modifiers = Modifiers(p.Modifiers),
-            Span = spans.From(p),
+            Span = ctx.Spans.From(p),
             IsAuto = isAuto,
+            DeclaredIn = ctx.DeclaredIn,
         };
-
-        // Non-auto accessors ALSO appear as callables keyed Name#get / Name#set (D-props).
-        // Recorded as a divergence from TS getter|setter kinds in SCHEMA_DECISIONS.md.
         if (isAuto) return;
 
         if (isExpressionBodied)
         {
-            // `=> expr` is the getter.
-            string asig = sym.Name + "#get";
-            callables[asig] = new Callable
-            {
-                Id = canId.Member(typeId, asig),
-                Kind = "method",
-                Signature = asig,
-                Span = spans.From(p.ExpressionBody!),
-                ReturnType = sym.Type.ToDisplayString(),
-                Body = BuildCallSites(null, p.ExpressionBody, spans, model),
-            };
+            AddAccessor(sym.Name + "#get", p.ExpressionBody!, p.ExpressionBody!, sym.Type.ToDisplayString(), ctx, callables);
             return;
         }
-
         foreach (var acc in p.AccessorList?.Accessors ?? default)
         {
-            string suffix = acc.Keyword.ValueText switch { "get" => "#get", "set" or "init" => "#set", _ => null! };
+            string? suffix = acc.Keyword.ValueText switch { "get" => "#get", "set" or "init" => "#set", _ => null };
             if (suffix is null) continue;
-            string asig = sym.Name + suffix;
-            callables[asig] = new Callable
-            {
-                Id = canId.Member(typeId, asig),
-                Kind = "method",
-                Signature = asig,
-                Span = spans.From(acc),
-                ReturnType = suffix == "#get" ? sym.Type.ToDisplayString() : "System.Void",
-                Body = BuildCallSites(acc.Body, acc.ExpressionBody, spans, model),
-            };
+            AddAccessor(sym.Name + suffix, acc, (SyntaxNode?)acc.Body ?? acc.ExpressionBody,
+                suffix == "#get" ? sym.Type.ToDisplayString() : "System.Void", ctx, callables);
         }
     }
 
-    // R5: an indexer (`this[int i] { get {..} set {..} }`, or expression-bodied `this[..] => expr`)
-    // — its accessor bodies hold call sites. Keyed `this[]#get` / `this[]#set` (one indexer per type
-    // in practice; overloaded indexers would collide but are rare). Mirrors AddProperty; the matching
-    // L2 scope is recovered in CallResolver.AddIndexerScopes so the keyer stays in lockstep.
-    private void AddIndexer(
-        IndexerDeclarationSyntax ix, SemanticModel model, string typeId, SpanFactory spans,
-        Dictionary<string, Callable> callables)
+    // R5: indexer accessors, keyed this[]#get / this[]#set (overload-safe keys are Group D unit 2).
+    private void AddIndexer(IndexerDeclarationSyntax ix, Ctx ctx, Dictionary<string, Callable> callables)
     {
-        if (model.GetDeclaredSymbol(ix) is not IPropertySymbol sym) return;
-
+        if (ctx.Model.GetDeclaredSymbol(ix) is not IPropertySymbol sym) return;
         if (ix.ExpressionBody is not null)
         {
-            callables["this[]#get"] = new Callable
-            {
-                Id = canId.Member(typeId, "this[]#get"),
-                Kind = "method",
-                Signature = "this[]#get",
-                Span = spans.From(ix.ExpressionBody),
-                ReturnType = sym.Type.ToDisplayString(),
-                Body = BuildCallSites(null, ix.ExpressionBody, spans, model),
-            };
+            AddAccessor("this[]#get", ix.ExpressionBody, ix.ExpressionBody, sym.Type.ToDisplayString(), ctx, callables);
             return;
         }
         foreach (var acc in ix.AccessorList?.Accessors ?? default)
         {
-            string suffix = acc.Keyword.ValueText switch { "get" => "#get", "set" or "init" => "#set", _ => null! };
+            string? suffix = acc.Keyword.ValueText switch { "get" => "#get", "set" or "init" => "#set", _ => null };
             if (suffix is null) continue;
-            string asig = "this[]" + suffix;
-            callables[asig] = new Callable
-            {
-                Id = canId.Member(typeId, asig),
-                Kind = "method",
-                Signature = asig,
-                Span = spans.From(acc),
-                ReturnType = suffix == "#get" ? sym.Type.ToDisplayString() : "System.Void",
-                Body = BuildCallSites(acc.Body, acc.ExpressionBody, spans, model),
-            };
+            AddAccessor("this[]" + suffix, acc, (SyntaxNode?)acc.Body ?? acc.ExpressionBody,
+                suffix == "#get" ? sym.Type.ToDisplayString() : "System.Void", ctx, callables);
         }
     }
 
-    // R4: merge two partial declarations of one type (same file) — union their callables and fields.
-    // Later-declaration wins on a key tie (rare; the compiler forbids duplicate members anyway).
-    private static TypeNode MergeTypes(TypeNode a, TypeNode b)
+    private void AddAccessor(string key, SyntaxNode spanNode, SyntaxNode? scope, string returnType,
+        Ctx ctx, Dictionary<string, Callable> callables)
     {
-        Dictionary<string, T>? Union<T>(Dictionary<string, T>? x, Dictionary<string, T>? y)
+        string id = canId.Member(ctx.TypeId, key);
+        callables[key] = new Callable
         {
-            if (x is null) return y;
-            if (y is null) return x;
-            var m = new Dictionary<string, T>(x);
-            foreach (var (k, v) in y) m[k] = v;
-            return m;
-        }
-        return a with
-        {
-            Callables = Union(a.Callables, b.Callables),
-            Fields = Union(a.Fields, b.Fields),
+            Id = id,
+            Kind = "method",
+            Signature = key,
+            Span = ctx.Spans.From(spanNode),
+            ReturnType = returnType,
+            DeclaredIn = ctx.DeclaredIn,
+            Body = scope is null ? null : Body(id, new List<SyntaxNode> { scope }, ctx.File),
         };
     }
 
-    // Nested type path within a module: Outer/Inner/... using each level's name-with-arity. Matches
-    // CallResolver.TypePathWithinModule so L1 ids and L2 resolution join exactly.
-    private static string TypePath(INamedTypeSymbol sym)
+    private void AddEvent(EventDeclarationSyntax e, Ctx ctx, Dictionary<string, FieldNode> fields)
     {
-        var parts = new Stack<string>();
-        for (INamedTypeSymbol? t = sym; t is not null; t = t.ContainingType)
-            parts.Push(NameWithArity(t));
-        return string.Join("/", parts);
-    }
-
-    private void AddEvent(
-        EventDeclarationSyntax e, SemanticModel model, string typeId, SpanFactory spans,
-        Dictionary<string, FieldNode> fields, Dictionary<string, Callable> callables)
-    {
-        if (model.GetDeclaredSymbol(e) is not IEventSymbol sym) return;
+        if (ctx.Model.GetDeclaredSymbol(e) is not IEventSymbol sym) return;
         fields[sym.Name] = new FieldNode
         {
-            Id = canId.Member(typeId, sym.Name),
+            Id = canId.Member(ctx.TypeId, sym.Name),
             Kind = "event",
             Type = sym.Type.ToDisplayString(),
             Modifiers = Modifiers(e.Modifiers),
-            Span = spans.From(e),
-            IsAuto = false,
+            Span = ctx.Spans.From(e),
+            DeclaredIn = ctx.DeclaredIn,
         };
     }
 
-    // E1: field-like events. The compiler synthesizes add/remove and the backing delegate field,
-    // so is_auto (D-props: compiler-synthesized backing) and no #add/#remove callables.
-    private void AddFieldLikeEvent(
-        EventFieldDeclarationSyntax ef, SemanticModel model, string typeId, SpanFactory spans,
-        Dictionary<string, FieldNode> fields)
+    // E1: field-like events — compiler-synthesized add/remove, so is_auto and no accessor callables.
+    private void AddFieldLikeEvent(EventFieldDeclarationSyntax ef, Ctx ctx, Dictionary<string, FieldNode> fields)
     {
         foreach (var v in ef.Declaration.Variables)
         {
-            if (model.GetDeclaredSymbol(v) is not IEventSymbol sym) continue;
+            if (ctx.Model.GetDeclaredSymbol(v) is not IEventSymbol sym) continue;
             fields[sym.Name] = new FieldNode
             {
-                Id = canId.Member(typeId, sym.Name),
+                Id = canId.Member(ctx.TypeId, sym.Name),
                 Kind = "event",
                 Type = sym.Type.ToDisplayString(),
                 Modifiers = Modifiers(ef.Modifiers),
-                Span = spans.From(v),
+                Span = ctx.Spans.From(v),
                 IsAuto = true,
+                DeclaredIn = ctx.DeclaredIn,
             };
         }
     }
 
-    private void AddPlainField(
-        FieldDeclarationSyntax f, SemanticModel model, string typeId, SpanFactory spans,
-        Dictionary<string, FieldNode> fields)
+    private void AddPlainField(FieldDeclarationSyntax f, Ctx ctx, Dictionary<string, FieldNode> fields)
     {
         foreach (var v in f.Declaration.Variables)
         {
-            if (model.GetDeclaredSymbol(v) is not IFieldSymbol sym) continue;
+            if (ctx.Model.GetDeclaredSymbol(v) is not IFieldSymbol sym) continue;
             fields[sym.Name] = new FieldNode
             {
-                Id = canId.Member(typeId, sym.Name),
+                Id = canId.Member(ctx.TypeId, sym.Name),
                 Kind = "field",
                 Type = sym.Type.ToDisplayString(),
                 Modifiers = Modifiers(f.Modifiers),
-                Span = spans.From(v),
+                Span = ctx.Spans.From(v),
+                DeclaredIn = ctx.DeclaredIn,
             };
         }
     }
 
     // ---- call sites (L1 body: call nodes only, callee:null) ----
 
-    private static Dictionary<string, BodyNode>? BuildCallSites(
-        BlockSyntax? body, ArrowExpressionClauseSyntax? arrow, SpanFactory spans, SemanticModel model)
-    {
-        SyntaxNode? scope = (SyntaxNode?)body ?? arrow;
-        if (scope is null) return null;
-        return BuildCallSitesFromNodes(new[] { scope }, spans, model);
-    }
-
     /// <summary>
     /// The syntax scopes whose call sites belong to a method-like declaration, in source order:
-    /// a constructor's `: base(..)`/`: this(..)` initializer (E6) first, then its block or arrow
-    /// body. CallResolver uses this same routine so L1 and L2 key identically.
+    /// a constructor's `: base(..)`/`: this(..)` initializer (E6) first, then its block or arrow body.
     /// </summary>
     public static List<SyntaxNode> BodyScopes(SyntaxNode decl)
     {
@@ -505,30 +438,32 @@ public sealed class SymbolTableBuilder(CanId canId)
         return scopes;
     }
 
-    // Shared invocation collector over one or more syntax scopes (used by ordinary callable
-    // bodies and by the D18 synthesized <Main>$ over top-level statements). Keying is delegated to
-    // CallSiteKeyer so L1 (recording) and L2 (callee backfill) cannot drift.
-    private static Dictionary<string, BodyNode>? BuildCallSitesFromNodes(
-        IEnumerable<SyntaxNode> scopes, SpanFactory spans, SemanticModel model)
+    /// <summary>
+    /// Collect a callable's call sites from <paramref name="scopes"/> (in <paramref name="file"/>) and
+    /// record the scopes for L2. Keying is delegated to CallSiteKeyer.
+    /// </summary>
+    private Dictionary<string, BodyNode>? Body(string callableId, List<SyntaxNode> scopes, FileContext file)
     {
+        if (scopes.Count == 0) return null;
         var result = new Dictionary<string, BodyNode>();
-        foreach (var site in CallSiteKeyer.Walk(scopes, model))
+        foreach (var site in CallSiteKeyer.Walk(scopes, file.Model))
         {
             result[site.Key] = new BodyNode
             {
                 Kind = "call",
-                Span = spans.From(site.Location),
-                Callee = null,                       // the one refinement slot; backfilled at L2
-                Arguments = null,
+                Span = file.Spans.From(site.Location),
+                Callee = null,                           // the one refinement slot; backfilled at L2
                 IsConstructorCall = site.IsConstructor,  // syntactic fact, known at L1
             };
         }
-        return result.Count > 0 ? result : null;
+        if (result.Count == 0) return null;
+        Scopes[callableId] = new BodyScope(scopes, file.Model);
+        return result;
     }
 
     // ---- shared helpers ----
 
-    private Parameter ToParameter(IParameterSymbol p) => new()
+    private static Parameter ToParameter(IParameterSymbol p) => new()
     {
         Name = p.Name,
         Type = p.Type.ToDisplayString(),
@@ -536,7 +471,7 @@ public sealed class SymbolTableBuilder(CanId canId)
         RefKind = RefKindOf(p.RefKind),
     };
 
-    private Parameter ToParameter(ParameterSyntax p, SemanticModel model, SpanFactory spans)
+    private static Parameter ToParameter(ParameterSyntax p, SemanticModel model, SpanFactory spans)
     {
         var sym = model.GetDeclaredSymbol(p);
         return new Parameter
@@ -591,9 +526,6 @@ public sealed class SymbolTableBuilder(CanId canId)
 
     private static List<string>? InterfaceIds(INamedTypeSymbol sym) =>
         sym.Interfaces.Length > 0 ? sym.Interfaces.Select(i => i.ToDisplayString()).ToList() : null;
-
-    private static string NameWithArity(INamedTypeSymbol sym) =>
-        sym.TypeParameters.Length > 0 ? $"{sym.Name}`{sym.TypeParameters.Length}" : sym.Name;
 
     private static string ContentHash(string text)
     {

@@ -128,6 +128,8 @@ class L1Analyzer:
         st = app.get("symbol_table", {})
         self.inc("modules", len(st))
 
+        # declared_in (spec §4.7): a member written in another file slices that file's source.
+        self._sources = {fk: m.get("source", "") for fk, m in st.items()}
         for file_key, module in st.items():
             self._check_symbol_table_key(file_key)
             self._walk_module(file_key, module, app_id)
@@ -192,8 +194,7 @@ class L1Analyzer:
             self.inc("empty_modules")
 
         for top_type in types.values():
-            for type_node, is_nested in iter_types(top_type):
-                self._walk_type(module_id, source, type_node, is_nested)
+            self._walk_type(module_id, source, top_type, False)
 
         for callable_node in functions.values():
             self._walk_callable(module_id, source, callable_node)
@@ -206,7 +207,7 @@ class L1Analyzer:
             self.mark(kind)
         if is_nested:
             self.mark("nested_type")
-        if "`" in (t.get("id") or ""):   # generic arity marker in the id
+        if "%60" in (t.get("id") or ""):   # generic arity marker (backtick, encoded) in the id
             self.mark("generic_type")
         if t.get("parts"):
             self.inc("types_with_parts")
@@ -214,21 +215,31 @@ class L1Analyzer:
 
         type_id = t.get("id")
         self._register_id(type_id, kind="type")
-        self._check_span(source, t.get("span"), "type")
-        # Containment: a top-level type is contained by its module. Nested types are yielded
-        # flat today (L1 emits types flat under the module), so their true parent is the
-        # enclosing type — not knowable from this flat walk — and we skip the check for them
-        # rather than assert a wrong parent.
-        if not is_nested:
-            self._check_containment(type_id, parent_id)
+        self._check_span(self._src(t, source), t.get("span"), "type")
+        # Containment: the true parent — the module for a top-level type, the enclosing type for
+        # a nested one (spec §4.3: nested types live under their enclosing type's `types`).
+        self._check_containment(type_id, parent_id)
 
         callables = t.get("callables") or {}
         self._callables_per_type.append(len(callables))
         for c in callables.values():
-            self._walk_callable(type_id, source, c)
+            self._walk_callable(type_id, self._src(c, source), c)
 
         for f in (t.get("fields") or {}).values():
-            self._walk_field(type_id, source, f)
+            self._walk_field(type_id, self._src(f, source), f)
+
+        for nested in (t.get("types") or {}).values():
+            self._walk_type(type_id, source, nested, True)
+
+    def _src(self, node, owner_source):
+        """The source a node's spans index: its declared_in file, else the owner module's."""
+        di = node.get("declared_in")
+        if di is None:
+            return owner_source
+        if di not in self._sources:
+            self.fail("declared_in_unknown_file")
+            return owner_source
+        return self._sources[di]
 
     def _walk_callable(self, parent_id, source, c):
         self.inc("callables")
