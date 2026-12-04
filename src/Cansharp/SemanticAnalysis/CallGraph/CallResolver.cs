@@ -97,7 +97,7 @@ internal sealed class CallResolver(
         {
             Callee = calleeId,
             // The receiver type of a construction is the type being constructed.
-            ReceiverType = ctor.ContainingType?.ToDisplayString(),
+            ReceiverType = ctor.ContainingType is { } ct ? CanId.TypeName(ct) : null,
         };
     }
 
@@ -110,7 +110,7 @@ internal sealed class CallResolver(
     {
         // recv.M(...)
         if (inv.Expression is MemberAccessExpressionSyntax member)
-            return model.GetTypeInfo(member.Expression).Type?.ToDisplayString();
+            return model.GetTypeInfo(member.Expression).Type is { } t ? CanId.TypeName(t) : null;
 
         // recv?.M(...) — the invocation is the WhenNotNull of a conditional access; walk up to the
         // enclosing ConditionalAccessExpression and take the type of its receiver expression.
@@ -119,7 +119,7 @@ internal sealed class CallResolver(
         {
             var cond = inv.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>();
             if (cond is not null)
-                return model.GetTypeInfo(cond.Expression).Type?.ToDisplayString();
+                return model.GetTypeInfo(cond.Expression).Type is { } t ? CanId.TypeName(t) : null;
         }
         return null;
     }
@@ -198,13 +198,13 @@ internal sealed class CallResolver(
                     ? method.Parameters.Select((p, i) => new Parameter
                     {
                         Name = string.IsNullOrEmpty(p.Name) ? $"_{i}" : p.Name,
-                        Type = p.Type.ToDisplayString(),
+                        Type = CanId.DeclTypeName(p.Type),
                         IsVariadic = p.IsParams,
                     }).ToList()
                     : null,
                 ReturnType = method.MethodKind == MethodKind.Constructor || method.ReturnsVoid
                     ? null
-                    : method.ReturnType.ToDisplayString(),
+                    : CanId.DeclTypeName(method.ReturnType),
             };
         }
         return id;
