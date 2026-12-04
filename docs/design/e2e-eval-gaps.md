@@ -86,6 +86,7 @@ source constructor/local-function models". D1 is that deferral.
 | 23 | **netstandard BCL not resolved** (Gap 7: `NETStandard.Library` `build/<tfm>/ref/*.dll` never read) | FluentCleaner: 23.6% of call sites resolved |
 | 24 | **Residual reference gaps**: linked shared global-usings (Gap 6) and source-generator output in `obj/` | micro-services-apps 89.3%, eShop 83.9% resolved |
 | 25 | **`eval_l1.sh`/`eval_l2.sh` "-j determinism" is hollow**: `cansharp` has no `-j`, so the two runs are identical serial runs. Either add a parallel mode or rename the check to run-to-run determinism | `Program.cs` arg parser has no `-j` |
+| 28 | **In-repo library consumed as a NuGet package**: when a service references a library by `<PackageReference>` even though its source is in the repo, Roslyn binds to the package metadata, so calls into it are `@external` | micro-services-apps (pitstop): 28 `: base(messageId)` calls to `Pitstop.Infrastructure.Messaging.Command..ctor(System.Guid)` (found 2026-12-04, unit 2 sweep) |
 | 26 | **Dead `extension_call` flag** in `l2_metrics.py` (never `mark`ed) | always `false` |
 
 ## Out of scope for these decisions

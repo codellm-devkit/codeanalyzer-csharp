@@ -124,6 +124,8 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
         var modifiers = new List<string>();
         var decorators = new List<Decorator>();
         List<Parameter>? positional = null;
+        // §4.9 initializers: (file, is_static, expression) in source order across declarations.
+        var inits = new List<(FileContext File, bool Static, SyntaxNode Expr)>();
 
         foreach (var (declNode, file) in decls)
         {
@@ -147,7 +149,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
                     case DestructorDeclarationSyntax dtor: AddCallable(dtor, ctx, callables); break;
                     case PropertyDeclarationSyntax pr: AddProperty(pr, ctx, fields, callables); break;
                     case IndexerDeclarationSyntax ix: AddIndexer(ix, ctx, callables); break;
-                    case EventDeclarationSyntax e: AddEvent(e, ctx, fields); break;
+                    case EventDeclarationSyntax e: AddEvent(e, ctx, fields, callables); break;
                     case FieldDeclarationSyntax f: AddPlainField(f, ctx, fields); break;
                     case EventFieldDeclarationSyntax ef: AddFieldLikeEvent(ef, ctx, fields); break;
                     // §4.3: a nested type lives under its enclosing type, once per symbol.
@@ -159,8 +161,15 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
                         }
                         break;
                 }
+                CollectInitializers(member, file, inits);
             }
+
+            // §4.9: a primary constructor (class/struct/record/record struct) declared on this part.
+            if (decl is TypeDeclarationSyntax { ParameterList: { } plist } td)
+                AddPrimaryConstructor(sym, td, plist, ctx, callables);
         }
+
+        AddInitializers(decls, inits, typeId, ownerFileKey, callables);
 
         // A declared `partial class Program` also owns the project's top-level statements.
         foreach (var tls in identity.TopLevelStatementFiles(sym))
@@ -253,6 +262,83 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
         callables[sig] = BuildCallable(sym, decl, ctx, sig);
     }
 
+    // §4.9 decision 11/19: a primary constructor is a source callable `.ctor(<params>)` spanning its
+    // parameter list; its body is the `: Base(args)` constructor call (decision 19) and that call's
+    // argument call sites.
+    private void AddPrimaryConstructor(INamedTypeSymbol sym, TypeDeclarationSyntax td, ParameterListSyntax plist,
+        Ctx ctx, Dictionary<string, Callable> callables)
+    {
+        var ctor = sym.InstanceConstructors.FirstOrDefault(c => !c.IsImplicitlyDeclared
+            && c.DeclaringSyntaxReferences.Any(r => r.SyntaxTree == td.SyntaxTree && r.Span.Contains(plist.Span)));
+        if (ctor is null) return;
+        string sig = CanId.SignatureOf(ctor);
+        string id = canId.Member(ctx.TypeId, sig);
+        var scopes = td.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().Cast<SyntaxNode>().Take(1).ToList()
+                     ?? new List<SyntaxNode>();
+        callables[sig] = new Callable
+        {
+            Id = id,
+            Kind = "constructor",
+            Signature = sig,
+            Span = ctx.Spans.From(plist),
+            Parameters = ctor.Parameters.Select(ToParameter).ToList() is { Count: > 0 } ps ? ps : null,
+            DeclaredIn = ctx.DeclaredIn,
+            Body = Body(id, scopes, ctx.File),
+        };
+    }
+
+    // §4.9 decision 12/20: the initializer expressions a member contributes, tagged static/instance.
+    private static void CollectInitializers(MemberDeclarationSyntax member, FileContext file,
+        List<(FileContext File, bool Static, SyntaxNode Expr)> inits)
+    {
+        bool IsStatic(SyntaxTokenList mods) => mods.Any(m => m.ValueText is "static" or "const");
+        switch (member)
+        {
+            case BaseFieldDeclarationSyntax f:   // fields and field-like events
+                foreach (var v in f.Declaration.Variables)
+                    if (v.Initializer is { } init) inits.Add((file, IsStatic(f.Modifiers), init.Value));
+                break;
+            case PropertyDeclarationSyntax { Initializer: { } pinit } p:
+                inits.Add((file, IsStatic(p.Modifiers), pinit.Value));
+                break;
+        }
+    }
+
+    /// <summary>
+    /// <c>&lt;clinit&gt;()</c> / <c>&lt;init&gt;()</c> for the owner file's initializers, and
+    /// <c>&lt;clinit&gt;$N()</c> / <c>&lt;init&gt;$N()</c> (N = the file's first 1-based position in
+    /// <c>parts</c>) for another declaring file's, so every call node's span indexes one file. Emitted
+    /// only when the initializers hold at least one call site.
+    /// </summary>
+    private void AddInitializers(List<(SyntaxNode Decl, FileContext File)> decls,
+        List<(FileContext File, bool Static, SyntaxNode Expr)> inits, string typeId, string ownerFileKey,
+        Dictionary<string, Callable> callables)
+    {
+        if (inits.Count == 0) return;
+        var position = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < decls.Count; i++) position.TryAdd(decls[i].File.FileKey, i + 1);
+
+        foreach (var group in inits.GroupBy(x => (x.File.FileKey, x.Static)).OrderBy(g => position[g.Key.FileKey]).ThenBy(g => !g.Key.Static))
+        {
+            var file = group.First().File;
+            bool owner = file.FileKey == ownerFileKey;
+            string sig = (group.Key.Static ? "<clinit>" : "<init>") + (owner ? "" : $"${position[file.FileKey]}") + "()";
+            string id = canId.Member(typeId, sig);
+            var body = Body(id, group.Select(x => x.Expr).ToList(), file);
+            if (body is null) continue;
+            callables[sig] = new Callable
+            {
+                Id = id,
+                Kind = "initializer",
+                Signature = sig,
+                Span = null,
+                IsImplicit = true,
+                DeclaredIn = owner ? null : file.FileKey,
+                Body = body,
+            };
+        }
+    }
+
     // D-L2-implicit-ctor: the compiler-synthesized parameterless constructor, once per type.
     private void AddImplicitConstructor(INamedTypeSymbol sym, string typeId, Dictionary<string, Callable> callables)
     {
@@ -272,7 +358,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
             Kind = "constructor",
             Signature = sig,
             Span = null,                                 // implicit callables carry no span (keystone)
-            Modifiers = new List<string> { "implicit" },
+            IsImplicit = true,                           // §4.9 decision 10 (Java parity)
         };
     }
 
@@ -336,20 +422,21 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
         }
     }
 
-    // R5: indexer accessors, keyed this[]#get / this[]#set (overload-safe keys are Group D unit 2).
+    // R5 + §4.8: indexer accessors, keyed this[<param types>]#get / #set so overloads stay distinct.
     private void AddIndexer(IndexerDeclarationSyntax ix, Ctx ctx, Dictionary<string, Callable> callables)
     {
         if (ctx.Model.GetDeclaredSymbol(ix) is not IPropertySymbol sym) return;
+        string stem = CanId.IndexerKey(sym);
         if (ix.ExpressionBody is not null)
         {
-            AddAccessor("this[]#get", ix.ExpressionBody, ix.ExpressionBody, sym.Type.ToDisplayString(), ctx, callables);
+            AddAccessor(stem + "#get", ix.ExpressionBody, ix.ExpressionBody, sym.Type.ToDisplayString(), ctx, callables);
             return;
         }
         foreach (var acc in ix.AccessorList?.Accessors ?? default)
         {
             string? suffix = acc.Keyword.ValueText switch { "get" => "#get", "set" or "init" => "#set", _ => null };
             if (suffix is null) continue;
-            AddAccessor("this[]" + suffix, acc, (SyntaxNode?)acc.Body ?? acc.ExpressionBody,
+            AddAccessor(stem + suffix, acc, (SyntaxNode?)acc.Body ?? acc.ExpressionBody,
                 suffix == "#get" ? sym.Type.ToDisplayString() : "System.Void", ctx, callables);
         }
     }
@@ -370,9 +457,17 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
         };
     }
 
-    private void AddEvent(EventDeclarationSyntax e, Ctx ctx, Dictionary<string, FieldNode> fields)
+    private void AddEvent(EventDeclarationSyntax e, Ctx ctx, Dictionary<string, FieldNode> fields,
+        Dictionary<string, Callable> callables)
     {
         if (ctx.Model.GetDeclaredSymbol(e) is not IEventSymbol sym) return;
+        // §4.9 decision 13: custom add/remove bodies are callables Name#add / Name#remove.
+        foreach (var acc in e.AccessorList?.Accessors ?? default)
+        {
+            string? suffix = acc.Keyword.ValueText switch { "add" => "#add", "remove" => "#remove", _ => null };
+            if (suffix is null) continue;
+            AddAccessor(sym.Name + suffix, acc, (SyntaxNode?)acc.Body ?? acc.ExpressionBody, "System.Void", ctx, callables);
+        }
         fields[sym.Name] = new FieldNode
         {
             Id = canId.Member(ctx.TypeId, sym.Name),

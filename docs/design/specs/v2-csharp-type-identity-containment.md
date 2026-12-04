@@ -61,6 +61,8 @@ The previously proposed lambda/local-function ownership decision was not approve
 16. **Supertypes:** `base_types` / `interfaces` stay type *names* (canonical spelling) in v3, an explicit divergence from canonical `id[]`. They convert to ids when roadmap Group A settles `@external` identity.
 17. **Tracking:** parent codeanalyzer-csharp#2, one child sub-issue per implementation PR, filed just in time.
 18. **Release:** every Group D PR merges before codeanalyzer-csharp 0.2.0 is tagged; `identity_version: 3` is emitted only once the full grammar is in.
+19. **Primary-constructor base call** (2026-12-04, unit 2): the `: Base(args)` in a primary constructor's base list is itself a call node with `is_constructor_call`, resolved to the base `.ctor`. Same behaviour as an explicit `: base(..)` (construct fix E6).
+20. **Initializers across files** (2026-12-04, unit 2): when a partial type's initializers sit in more than one file, the owner file's stay in `<init>()` / `<clinit>()`. Each other declaring file gets `<init>$N()` / `<clinit>$N()` with `declared_in`, where N = that file's 1-based position in the type's `parts` (Java's `<clinit>$N()` precedent). So every call node's span indexes one file. `@` and file keys are excluded from the key: `@` is the body-local delimiter, and file keys contain `/`.
 
 ## 4. Scoped contract
 
@@ -173,9 +175,9 @@ Indexer accessors key as `this[<param types>]#get` / `#set`, with parameter type
 | Callable | Key | kind | `is_implicit` | span | body |
 | --- | --- | --- | --- | --- | --- |
 | Implicit default constructor (existing) | `.ctor()` | constructor | true | — | — |
-| Primary constructor (class, struct, record, record struct) | `.ctor(<params>)` | constructor | — | the parameter list | call sites in the `: Base(args)` argument list |
-| Static field/property initializers | `<clinit>()` | initializer | true | — | the initializer expressions' call sites, in source order across the type's declarations |
-| Instance field/property initializers | `<init>()` | initializer | true | — | same, instance members |
+| Primary constructor (class, struct, record, record struct) | `.ctor(<params>)` | constructor | — | the parameter list | the `: Base(args)` constructor call itself (decision 19), then the call sites in its argument list |
+| Static field/property initializers | `<clinit>()` (non-owner file: `<clinit>$N()`, decision 20) | initializer | true | — | the initializer expressions' call sites in that file, in source order |
+| Instance field/property initializers | `<init>()` (non-owner file: `<init>$N()`) | initializer | true | — | same, instance members |
 | Custom event accessors | `Name#add` / `Name#remove` | method | — | the accessor | the accessor body |
 
 - `is_implicit` replaces `modifiers: ["implicit"]`.

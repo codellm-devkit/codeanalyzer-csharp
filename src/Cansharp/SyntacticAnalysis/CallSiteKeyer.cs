@@ -51,6 +51,12 @@ public static class CallSiteKeyer
                         init.ThisOrBaseKeyword.SpanStart, init.ArgumentList.Span.End));
                     isCtor = true;
                     break;
+                // `class D(int x) : B(x)` — the primary constructor's base call (spec §4.9, decision 19).
+                case PrimaryConstructorBaseTypeSyntax pb:
+                    location = Location.Create(pb.SyntaxTree, Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(
+                        pb.Type.SpanStart, pb.ArgumentList.Span.End));
+                    isCtor = true;
+                    break;
                 default: continue;
             }
 
