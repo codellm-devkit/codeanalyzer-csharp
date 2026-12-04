@@ -91,8 +91,7 @@
     {"id": "call.operator_use",     "expect": "gap", "check": "call", "type": "Constructs.E2E.Circle", "callable": "Grow(System.Double,System.Int32[])", "text": "this + new Circle(Scale(2))", "callee": "internal",
      "note": "user-defined operator / implicit-conversion uses are invisible to the call graph."},
     {"id": "call.event_accessor_body","expect": "captured", "check": "call_anywhere", "text": "Log(\"add\")", "min": 1},
-    {"id": "call.receiver_type_spelling", "expect": "gap", "check": "call_receiver", "type": "Constructs.E2E.Entry", "callable": "RunAsync()System.Threading.Tasks.Task<System.Int32>", "text": "3.Twice(x => x + 1)", "value": "System.Int32",
-     "note": "receiver_type uses C# keyword display (`int`, `IEnumerable<int>`) while signatures/ids use System.Int32: the L4 dispatch anchor cannot be joined to type names byte-for-byte."},
+    {"id": "call.receiver_type_spelling", "expect": "captured", "check": "call_receiver", "type": "Constructs.E2E.Entry", "callable": "RunAsync()System.Threading.Tasks.Task<System.Int32>", "text": "3.Twice(x => x + 1)", "value": "System.Int32"},
 
     {"id": "import.using",          "expect": "captured", "check": "import", "file": "Constructs.cs", "name": "System.Linq"},
     {"id": "import.alias",          "expect": "captured", "check": "import_alias", "file": "Constructs.cs", "name": "System.Text.StringBuilder", "alias": "Alias"},

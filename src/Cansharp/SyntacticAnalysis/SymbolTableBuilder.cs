@@ -374,7 +374,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
             Signature = sig,
             Span = ctx.Spans.From(decl),
             Parameters = sym.Parameters.Select(ToParameter).ToList() is { Count: > 0 } ps ? ps : null,
-            ReturnType = isCtor ? null : sym.ReturnType.ToDisplayString(),
+            ReturnType = isCtor ? null : CanId.DeclTypeName(sym.ReturnType),
             Modifiers = Modifiers(decl.Modifiers),
             Decorators = Attributes(decl.AttributeLists, ctx.Spans),   // E5
             IsAsync = sym.IsAsync,
@@ -400,7 +400,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
         {
             Id = canId.Member(ctx.TypeId, sym.Name),
             Kind = "property",
-            Type = sym.Type.ToDisplayString(),
+            Type = CanId.DeclTypeName(sym.Type),
             Modifiers = Modifiers(p.Modifiers),
             Span = ctx.Spans.From(p),
             IsAuto = isAuto,
@@ -410,7 +410,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
 
         if (isExpressionBodied)
         {
-            AddAccessor(sym.Name + "#get", p.ExpressionBody!, p.ExpressionBody!, sym.Type.ToDisplayString(), ctx, callables);
+            AddAccessor(sym.Name + "#get", p.ExpressionBody!, p.ExpressionBody!, CanId.DeclTypeName(sym.Type), ctx, callables);
             return;
         }
         foreach (var acc in p.AccessorList?.Accessors ?? default)
@@ -418,7 +418,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
             string? suffix = acc.Keyword.ValueText switch { "get" => "#get", "set" or "init" => "#set", _ => null };
             if (suffix is null) continue;
             AddAccessor(sym.Name + suffix, acc, (SyntaxNode?)acc.Body ?? acc.ExpressionBody,
-                suffix == "#get" ? sym.Type.ToDisplayString() : "System.Void", ctx, callables);
+                suffix == "#get" ? CanId.DeclTypeName(sym.Type) : "System.Void", ctx, callables);
         }
     }
 
@@ -429,7 +429,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
         string stem = CanId.IndexerKey(sym);
         if (ix.ExpressionBody is not null)
         {
-            AddAccessor(stem + "#get", ix.ExpressionBody, ix.ExpressionBody, sym.Type.ToDisplayString(), ctx, callables);
+            AddAccessor(stem + "#get", ix.ExpressionBody, ix.ExpressionBody, CanId.DeclTypeName(sym.Type), ctx, callables);
             return;
         }
         foreach (var acc in ix.AccessorList?.Accessors ?? default)
@@ -437,7 +437,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
             string? suffix = acc.Keyword.ValueText switch { "get" => "#get", "set" or "init" => "#set", _ => null };
             if (suffix is null) continue;
             AddAccessor(stem + suffix, acc, (SyntaxNode?)acc.Body ?? acc.ExpressionBody,
-                suffix == "#get" ? sym.Type.ToDisplayString() : "System.Void", ctx, callables);
+                suffix == "#get" ? CanId.DeclTypeName(sym.Type) : "System.Void", ctx, callables);
         }
     }
 
@@ -472,7 +472,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
         {
             Id = canId.Member(ctx.TypeId, sym.Name),
             Kind = "event",
-            Type = sym.Type.ToDisplayString(),
+            Type = CanId.DeclTypeName(sym.Type),
             Modifiers = Modifiers(e.Modifiers),
             Span = ctx.Spans.From(e),
             DeclaredIn = ctx.DeclaredIn,
@@ -489,7 +489,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
             {
                 Id = canId.Member(ctx.TypeId, sym.Name),
                 Kind = "event",
-                Type = sym.Type.ToDisplayString(),
+                Type = CanId.DeclTypeName(sym.Type),
                 Modifiers = Modifiers(ef.Modifiers),
                 Span = ctx.Spans.From(v),
                 IsAuto = true,
@@ -507,7 +507,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
             {
                 Id = canId.Member(ctx.TypeId, sym.Name),
                 Kind = "field",
-                Type = sym.Type.ToDisplayString(),
+                Type = CanId.DeclTypeName(sym.Type),
                 Modifiers = Modifiers(f.Modifiers),
                 Span = ctx.Spans.From(v),
                 DeclaredIn = ctx.DeclaredIn,
@@ -561,7 +561,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
     private static Parameter ToParameter(IParameterSymbol p) => new()
     {
         Name = p.Name,
-        Type = p.Type.ToDisplayString(),
+        Type = CanId.DeclTypeName(p.Type),
         IsVariadic = p.IsParams,
         RefKind = RefKindOf(p.RefKind),
     };
@@ -572,7 +572,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
         return new Parameter
         {
             Name = p.Identifier.Text,
-            Type = sym?.Type.ToDisplayString() ?? p.Type?.ToString() ?? "?",
+            Type = sym is not null ? CanId.DeclTypeName(sym.Type) : p.Type?.ToString() ?? "?",
             Span = spans.From(p),
             RefKind = sym is not null ? RefKindOf(sym.RefKind) : null,
         };
@@ -615,12 +615,12 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
     private static List<string>? BaseTypeIds(INamedTypeSymbol sym)
     {
         if (sym.BaseType is { SpecialType: not SpecialType.System_Object and not SpecialType.System_ValueType } bt)
-            return new List<string> { bt.ToDisplayString() };
+            return new List<string> { CanId.TypeName(bt) };
         return null;
     }
 
     private static List<string>? InterfaceIds(INamedTypeSymbol sym) =>
-        sym.Interfaces.Length > 0 ? sym.Interfaces.Select(i => i.ToDisplayString()).ToList() : null;
+        sym.Interfaces.Length > 0 ? sym.Interfaces.Select(i => CanId.TypeName(i)).ToList() : null;
 
     private static string ContentHash(string text)
     {

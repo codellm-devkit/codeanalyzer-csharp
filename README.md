@@ -30,6 +30,19 @@ enumeration is deferred to L4); delegate/event/lambda-value invocations stay `ca
 `is_dynamic`, and emit no edge. Object-creation (`new T(...)`) is a `call` node resolved to the
 constructor. See `docs/design/specs/v2-l2-call-graph.md` and `.claude/SCHEMA_DECISIONS.md`.
 
+## Identity version 3
+
+`analysis.json` carries `identity_version: 3` on the envelope and the application (`schema_version` stays `2.0.0`). The C# id grammar changed:
+- type keys are namespace-qualified (`A.C`), with the generic backtick encoded as `%60`
+- nested types live under their outer type
+- a partial class is one node with `parts`
+- signatures carry ref kinds (`M(ref System.Int32)`), and indexers their parameters
+- every type-valued field uses the signature spelling (`System.Int32`)
+
+See `docs/design/specs/v2-csharp-type-identity-containment.md`.
+
+**Migrating from identity_version 2:** regenerate `analysis.json` from source and rebuild the application's Neo4j subgraph (`EAGER=1 scripts/eval_e2e.sh <app>` purges only that app's `can://` prefix). Version 2 and 3 ids aren't interchangeable, and no alias mapping is provided.
+
 ## Run
 
 ```sh

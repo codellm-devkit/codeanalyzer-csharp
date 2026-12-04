@@ -111,6 +111,24 @@ public sealed class CanId
         _ => "",
     };
 
+    // §4.10: declaration fields additionally keep the nullable-reference annotation (System.String?).
+    private static readonly SymbolDisplayFormat DeclFormat = SigFormat.AddMiscellaneousOptions(
+        SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    /// <summary>
+    /// The canonical type name (spec §4.10, decision 14): the signatureOf spelling — fully qualified,
+    /// no keyword aliases, value nullables as System.Nullable&lt;T&gt;, no reference-nullability `?`.
+    /// Used where a type name must byte-join ids and signatures: receiver_type, base_types, interfaces.
+    /// </summary>
+    public static string TypeName(ITypeSymbol type) => type.ToDisplayString(SigFormat);
+
+    /// <summary>
+    /// The canonical spelling for a declaration field (parameter/return/field/positional type,
+    /// external parameters and return): <see cref="TypeName"/> plus the nullable-reference `?`
+    /// (decision 15).
+    /// </summary>
+    public static string DeclTypeName(ITypeSymbol type) => type.ToDisplayString(DeclFormat);
+
     /// <summary>An indexer accessor's member key stem (§4.8): <c>this[System.Int32]</c>.</summary>
     public static string IndexerKey(IPropertySymbol indexer) => $"this[{ParameterList(indexer.Parameters)}]";
 

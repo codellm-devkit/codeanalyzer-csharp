@@ -27,7 +27,7 @@ import re
 import sys
 
 SCHEMA_VERSION = "2.0.0"
-IDENTITY_VERSION = 2
+IDENTITY_VERSION = 3   # C# identity v3 (spec v2-csharp-type-identity-containment.md §4.6)
 LANGUAGE = "csharp"
 MAX_LEVEL = 2
 

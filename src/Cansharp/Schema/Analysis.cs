@@ -9,6 +9,11 @@ public sealed record Application
     [JsonPropertyName("id")] public required string Id { get; init; }
     [JsonPropertyName("kind")] public string Kind => "application";
 
+    // §4.6: C# identity_version 3 (namespace-qualified/nested types, overload-safe signatures,
+    // synthesized callables, canonical type names). Carried by the envelope AND this anchor.
+    internal const int IdentityVersionValue = 3;
+    [JsonPropertyName("identity_version")] public int IdentityVersion => IdentityVersionValue;
+
     // application.name spine field (2026-09-23 spec). The resolved application name.
     [JsonPropertyName("name")] public required string Name { get; init; }
 
@@ -42,13 +47,13 @@ public sealed record CallGraphEdge
     [JsonPropertyName("weight")] public required int Weight { get; init; }
 }
 
-/// <summary>The analysis.json envelope. identity_version:2 is orthogonal to schema_version.</summary>
+/// <summary>The analysis.json envelope. identity_version (3: C# identity v3, spec §4.6) is orthogonal to schema_version.</summary>
 public sealed record AnalysisDocument
 {
     [JsonPropertyName("schema_version")] public string SchemaVersion => "2.0.0";
 
     // #440 identity marker. Validated as an integer before model coercion by consumers.
-    [JsonPropertyName("identity_version")] public int IdentityVersion => 2;
+    [JsonPropertyName("identity_version")] public int IdentityVersion => Application.IdentityVersionValue;
 
     [JsonPropertyName("language")] public string Language => "csharp";
     [JsonPropertyName("max_level")] public required int MaxLevel { get; init; }

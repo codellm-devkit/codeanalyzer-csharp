@@ -11,7 +11,7 @@ can see why the schema looks the way it does.
   `can://<namespace>/<application>/csharp/<file>/<Type>/<member-signature>`. Derivation follows
   the shipped codeanalyzer-go precedent EXACTLY: `--application` ⇒ else input-root basename;
   `--namespace` ⇒ else resolved application name; omitted ≠ explicit-empty (latter rejected).
-  Envelope + application anchor carry integer `identity_version: 2` alongside
+  Envelope + application anchor carry integer `identity_version` (2 originally; **3** since Group D, see below) alongside
   `schema_version: "2.0.0"`. Raw `application_name` / `identity_namespace` retained on the
   application record. `--app-name` is a deprecated alias for `--application`.
   Encoding (#435): uppercase percent-escapes outside ASCII `[A-Za-z0-9-._~]`, no trim/normalize.
@@ -110,7 +110,7 @@ overload-safe indexer/ref ids, Neo4j label/constraint/property changes.
 
 ## C# identity v3, Group D (designed 2026-12-04; spec `docs/design/specs/v2-csharp-type-identity-containment.md` §3 decisions 7–18; codeanalyzer-csharp#2)
 
-Design loop run node by node with the user. Not yet implemented; ships together as `identity_version: 3` in 0.2.0.
+Design loop run node by node with the user. Implemented in units 1–3 (#3, #6, #8); `identity_version: 3` from unit 3, shipping in 0.2.0.
 
 - **D-partials.** One type node per cross-file partial type, with `parts[{file,span}]` and member `declared_in`. Owner = the first hand-written declaring file.
 - **D-refsig.** Ref kinds as a keyword prefix in `signatureOf`: `M(ref System.Int32)`.
@@ -119,7 +119,7 @@ Design loop run node by node with the user. Not yet implemented; ships together 
 - **D-primary-ctor.** Primary constructors are source `.ctor(<params>)` callables spanning the parameter list, with the base-argument call sites as their body.
 - **D-initializers.** `<clinit>()` / `<init>()`, kind `initializer`, `is_implicit`, span-less, owning field/property initializer call sites.
 - **D-event-accessors.** Custom `add`/`remove` bodies become `Name#add` / `Name#remove` callables (kind `method`).
-- **D-type-spelling.** The signatureOf spelling applies to every type-valued field. `?` is kept in declaration fields only.
+- **D-type-spelling.** The signatureOf spelling applies to every type-valued field. `?` is kept in declaration fields only. Not included: a delegate's `invoke_signature`, which is a source-text signature rather than a type field.
 - **D-supertypes.** `base_types` / `interfaces` stay names until roadmap Group A (a recorded divergence from canonical `id[]`).
 - **D-primary-base-call** (decision 19). The `: Base(args)` in a primary constructor's base list is a call node (`is_constructor_call`) resolved to the base `.ctor`, the same as an explicit `: base(..)`.
 - **D-init-per-file** (decision 20). A partial type's initializers in a non-owner file go to `<init>$N()` / `<clinit>$N()` with `declared_in`, where N = that file's first 1-based position in `parts`. `@` and file keys are excluded from the key: `@` is the body-local delimiter, and file keys contain `/`.
