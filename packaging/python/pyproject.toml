@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "codeanalyzer-csharp"
+dynamic = ["version"]
+description = "Prebuilt codeanalyzer-csharp (cansharp) backend binary for CLDK (codellm-devkit)."
+# The PyPI long description is the repo root README, copied in by build_wheels.sh at build time
+# (single source of truth; the copy is gitignored).
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "Apache-2.0" }
+authors = [{ name = "codellm-devkit" }]
+keywords = ["cldk", "codellm-devkit", "csharp", "dotnet", "roslyn", "code analysis", "call-graph"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: C#",
+    "Programming Language :: Python :: 3",
+]
+
+[project.urls]
+Homepage = "https://codellm-devkit.info"
+Repository = "https://github.com/codellm-devkit/codeanalyzer-csharp"
+
+# Launchers on PATH that exec() the bundled binary (src/codeanalyzer_csharp/__main__.py).
+# `cansharp` is the binary's own name; `codeanalyzer-csharp` matches the sibling analyzers'
+# codeanalyzer-<lang> command convention.
+[project.scripts]
+cansharp = "codeanalyzer_csharp.__main__:main"
+codeanalyzer-csharp = "codeanalyzer_csharp.__main__:main"
+
+# Single source of truth for the wheel version: __init__.py's __version__, stamped from
+# $PKG_VERSION (the git tag in CI) by build_wheels.sh.
+[tool.hatch.version]
+path = "src/codeanalyzer_csharp/__init__.py"
+
+# The binary under _bin/ is gitignored (built per platform); `artifacts` re-includes it.
+[tool.hatch.build.targets.wheel]
+packages = ["src/codeanalyzer_csharp"]
+artifacts = ["src/codeanalyzer_csharp/_bin/*"]
+
+[tool.hatch.build.targets.sdist]
+# No meaningful sdist: the binary needs the .NET SDK to build. Platform wheels only.
+include = ["src/codeanalyzer_csharp/__init__.py", "README.md", "build_wheels.sh"]

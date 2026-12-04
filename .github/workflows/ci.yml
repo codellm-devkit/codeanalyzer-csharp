@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main, l2_call_graph_level]
+  pull_request:
+    # Stacked PRs target another PR's branch, so they need CI too.
+    branches: ["**"]
+
+jobs:
+  test:
+    name: Test + eval gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Unit tests
+        run: dotnet test test/Cansharp.Tests --nologo
+
+      # L1 ⊆ L2 superset, schema invariants and run-to-run determinism on the fixtures.
+      - name: L2 eval gate
+        run: scripts/eval_l2.sh fixtures/Constructs.E2E fixtures/CallGraph.L2 fixtures/Console.Basic
+
+      # analysis.json <-> graph.cypher projection fidelity and the construct probes
+      # (a probe marked `captured` that regresses fails the run). No Neo4j on CI: --json-only.
+      - name: End-to-end eval (JSON + Cypher)
+        run: scripts/eval_e2e.sh --json-only fixtures/Constructs.E2E
+
+  package:
+    name: Package (wheels build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade build wheel hatchling
+      # Builds all five platform wheels exactly as release.yml does, so a packaging break is
+      # caught on the PR, not on the tag.
+      - name: Build wheels
+        working-directory: packaging/python
+        run: ./build_wheels.sh
+      - name: Smoke-test the linux-x64 wheel
+        run: |
+          python -m venv /tmp/u
+          /tmp/u/bin/pip install packaging/python/dist/*manylinux2014_x86_64.whl
+          /tmp/u/bin/cansharp -i fixtures/Console.Basic | python -c 'import json,sys; d=json.load(sys.stdin); assert d["language"]=="csharp", d; print("ok:", d["analyzer"])'
