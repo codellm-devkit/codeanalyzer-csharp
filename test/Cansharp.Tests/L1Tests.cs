@@ -24,12 +24,12 @@ public sealed class L1Tests : IDisposable
         new Analyzer("0.1.0").Analyze(new AnalysisOptions { Input = _dir, Application = app, Namespace = ns });
 
     [Fact]
-    public void Envelope_carries_identity_version_2_and_schema_version()
+    public void Envelope_carries_identity_version_3_and_schema_version()
     {
         Write("A.cs", "namespace N; public class A { }");
         var d = Analyze();
         Assert.Equal("2.0.0", d.SchemaVersion);
-        Assert.Equal(2, d.IdentityVersion);           // #440 marker
+        Assert.Equal(3, d.IdentityVersion);           // #440 marker; 3 = C# identity v3 (spec §4.6)
         Assert.Equal("csharp", d.Language);
         Assert.Equal(1, d.MaxLevel);
     }
