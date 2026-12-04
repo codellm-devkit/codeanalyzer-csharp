@@ -159,6 +159,7 @@ module.types["A.Shop"]                          ← owner module: first hand-wri
 - *Implementation notes (unit 1, #3):*
   - A **nested type** declared in a non-owner file is a member like any other, so it also carries `declared_in`.
   - **Top-level statements** belong to the compiler's `Program`. When the project also declares `partial class Program` (the common test-access pattern), that is the same type, so `<Main>$` joins the declared node with `declared_in: <file with the statements>`. A standalone `Program` is synthesized only when no declaration exists.
+  - **Only true partials merge.** Declarations merge across files only when every one is marked `partial`. Duplicate *non-partial* declarations stay one node per file, owned by that file. These come from platform folders (e.g. MAUI `Platforms/iOS` vs `Platforms/MacCatalyst`) compiled together without MSBuild conditions, a compile error Roslyn still binds to one symbol. L2 maps a callee in such a type to the file its member is written in. Found on eShop, where merging them dropped 6 call sites.
   - **Type-id components** go through the canonical encoder, so the arity backtick appears as `%60` in ids (``A.Box`1`` → `…/A.Box%601`); map keys stay raw.
 
 ### 4.8 Overload-safe member signatures (amendment)

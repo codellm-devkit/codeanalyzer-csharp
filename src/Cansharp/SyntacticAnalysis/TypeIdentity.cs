@@ -74,22 +74,50 @@ public sealed class TypeIdentity
             : $"{ns.ToDisplayString()}.{NameWithArity(sym)}";
     }
 
-    /// <summary>Declarations of a type in this analysis, ordered by (file key, position).</summary>
-    public List<(SyntaxNode Decl, FileContext File)> Declarations(INamedTypeSymbol sym) =>
+    /// <summary>
+    /// Declarations of a type in this analysis, ordered by (file key, position); optionally only
+    /// those in <paramref name="restrictFile"/>.
+    /// </summary>
+    public List<(SyntaxNode Decl, FileContext File)> Declarations(INamedTypeSymbol sym, string? restrictFile = null) =>
         sym.DeclaringSyntaxReferences
             .Select(r => (Decl: r.GetSyntax(), File: FileOf(r.SyntaxTree)))
             .Where(x => x.File is not null && x.Decl is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)
+            .Where(x => restrictFile is null || x.File!.FileKey == restrictFile)
             .Select(x => (x.Decl, x.File!))
             .OrderBy(x => x.Item2.FileKey, StringComparer.Ordinal)
             .ThenBy(x => x.Decl.SpanStart)
             .ToList();
 
-    /// <summary>The owner file key of a type: decided by its outermost containing type.</summary>
-    public string? OwnerFileKey(INamedTypeSymbol sym)
+    private static INamedTypeSymbol Outermost(INamedTypeSymbol sym)
     {
         var top = sym;
         while (top.ContainingType is not null) top = top.ContainingType;
-        top = top.OriginalDefinition;
+        return top.OriginalDefinition;
+    }
+
+    /// <summary>
+    /// Whether the outermost type's declarations merge into one node (§4.7): a single declaration,
+    /// or every declaration marked <c>partial</c>. Duplicate NON-partial declarations (platform
+    /// folders compiled together without MSBuild conditions — a compile error Roslyn still binds
+    /// to one symbol) are not a partial type: each stays its own node in its own file.
+    /// </summary>
+    public bool Merges(INamedTypeSymbol sym)
+    {
+        var decls = Declarations(Outermost(sym));
+        return decls.Count <= 1 || decls.All(d =>
+            d.Decl is BaseTypeDeclarationSyntax b && b.Modifiers.Any(m => m.ValueText == "partial"));
+    }
+
+    /// <summary>
+    /// The owner file key of a type, decided by its outermost containing type. For a non-merging
+    /// duplicate, <paramref name="preferFile"/> (the file a member was written in) wins when it is
+    /// one of the declaring files.
+    /// </summary>
+    public string? OwnerFileKey(INamedTypeSymbol sym, string? preferFile = null)
+    {
+        var top = Outermost(sym);
+        if (preferFile is not null && !Merges(top) && Declarations(top, preferFile).Count > 0)
+            return preferFile;
         if (_ownerCache.TryGetValue(top, out var cached)) return cached;
 
         var files = Declarations(top).Select(d => d.File).ToList();
@@ -99,10 +127,10 @@ public sealed class TypeIdentity
     }
 
     /// <summary>The durable id of a source type, or null when it is not declared in this analysis.</summary>
-    public string? TypeId(INamedTypeSymbol sym)
+    public string? TypeId(INamedTypeSymbol sym, string? preferFile = null)
     {
         sym = sym.OriginalDefinition;
-        var owner = OwnerFileKey(sym);
+        var owner = OwnerFileKey(sym, preferFile);
         if (owner is null) return null;
         var chain = new Stack<INamedTypeSymbol>();
         for (INamedTypeSymbol? t = sym; t is not null; t = t.ContainingType) chain.Push(t);

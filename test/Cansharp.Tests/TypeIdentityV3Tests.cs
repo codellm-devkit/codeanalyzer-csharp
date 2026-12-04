@@ -225,4 +225,30 @@ public sealed class TypeIdentityV3Tests : IDisposable
         var helper = program.Callables!["Helper()System.Int32"];
         Assert.Contains(main.Body!.Values, b => b.Callee == helper.Id);
     }
+
+    [Fact]
+    public void Duplicate_non_partial_declarations_stay_per_file()
+    {
+        // Platform folders (MAUI iOS/MacCatalyst) declare the same non-partial class; without
+        // MSBuild conditions both compile. They are NOT a partial type: keep one node per file.
+        Directory.CreateDirectory(Path.Combine(_dir, "ios"));
+        Directory.CreateDirectory(Path.Combine(_dir, "mac"));
+        Write("ios/AppDelegate.cs", "namespace A { class AppDelegate { int M() => X(); int X() => 1; class N { } } }");
+        Write("mac/AppDelegate.cs", "namespace A { class AppDelegate { int M() => X(); int X() => 2; class N { } } }");
+        var d = Analyze(2);
+        var st = d.Application.SymbolTable;
+        foreach (var fk in new[] { "ios/AppDelegate.cs", "mac/AppDelegate.cs" })
+        {
+            var t = st[fk].Types["A.AppDelegate"];
+            Assert.Null(t.Parts);
+            Assert.StartsWith(st[fk].Id + "/", t.Id);
+            var m = t.Callables!["M()System.Int32"];
+            Assert.Null(m.DeclaredIn);
+            // The call node survives in each file. Roslyn binds the duplicate members ambiguously
+            // (CS0111), so the callee may stay null; when it does bind, it is this file's X.
+            var site = m.Body!.Values.Single();
+            if (site.Callee is not null) Assert.Equal(t.Callables!["X()System.Int32"].Id, site.Callee);
+            Assert.True(t.Types!.ContainsKey("N"));
+        }
+    }
 }

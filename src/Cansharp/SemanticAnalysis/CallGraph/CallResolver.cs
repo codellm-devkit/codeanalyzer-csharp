@@ -149,7 +149,12 @@ internal sealed class CallResolver(
     private string? TryProjectCallableId(IMethodSymbol method, string sig)
     {
         if (method.ContainingType is not { } containing) return null;
-        string? typeId = identity.TypeId(containing);
+        // The file the member is written in (for an implicit member, its type's first declaration):
+        // decides the owner when the type is a non-merging duplicate across files.
+        var declRef = method.OriginalDefinition.DeclaringSyntaxReferences.FirstOrDefault()
+                      ?? containing.OriginalDefinition.DeclaringSyntaxReferences.FirstOrDefault();
+        string? preferFile = declRef is null ? null : identity.FileOf(declRef.SyntaxTree)?.FileKey;
+        string? typeId = identity.TypeId(containing, preferFile);
         if (typeId is null) return null;
 
         // Accessor methods (property get/set) use the #get/#set member key, not SignatureOf.

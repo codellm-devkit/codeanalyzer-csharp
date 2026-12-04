@@ -52,8 +52,13 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
         {
             if (file.Model.GetDeclaredSymbol(decl) is not INamedTypeSymbol sym) continue;
             if (sym.ContainingType is not null || !seen.Add(sym)) continue;
-            if (identity.OwnerFileKey(sym) != file.FileKey) continue;
-            types[TypeIdentity.Key(sym)] = BuildType(sym, identity.TypeId(sym)!, file.FileKey);
+            if (identity.Merges(sym))
+            {
+                if (identity.OwnerFileKey(sym) != file.FileKey) continue;
+                types[TypeIdentity.Key(sym)] = BuildType(sym, identity.TypeId(sym)!, file.FileKey, restrictFile: null);
+            }
+            else // duplicate non-partial declarations: this file's declaration(s) only, owned here
+                types[TypeIdentity.Key(sym)] = BuildType(sym, identity.TypeId(sym, file.FileKey)!, file.FileKey, restrictFile: file.FileKey);
         }
 
         // D18: top-level statements synthesize a `Program` type with a `<Main>$` callable — unless
@@ -102,9 +107,9 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
     /// Build one type node from ALL its declarations (same file or not), with nested types
     /// recursively under it. <paramref name="ownerFileKey"/> is the module the node lives in.
     /// </summary>
-    private TypeNode BuildType(INamedTypeSymbol sym, string typeId, string ownerFileKey)
+    private TypeNode BuildType(INamedTypeSymbol sym, string typeId, string ownerFileKey, string? restrictFile)
     {
-        var decls = identity.Declarations(sym);
+        var decls = identity.Declarations(sym, restrictFile);
         var (primaryDecl, primaryFile) = decls.FirstOrDefault(d => d.File.FileKey == ownerFileKey) is { Decl: not null } p
             ? p : decls[0];
         string? typeDeclaredIn = primaryFile.FileKey != ownerFileKey ? primaryFile.FileKey : null;
@@ -150,7 +155,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
                         if (file.Model.GetDeclaredSymbol(member) is INamedTypeSymbol ns && nestedSeen.Add(ns))
                         {
                             string key = TypeIdentity.Key(ns);
-                            nested[key] = BuildType(ns, canId.Type(typeId, CanId.Encode(key)), ownerFileKey);
+                            nested[key] = BuildType(ns, canId.Type(typeId, CanId.Encode(key)), ownerFileKey, restrictFile);
                         }
                         break;
                 }
@@ -160,6 +165,7 @@ public sealed class SymbolTableBuilder(CanId canId, TypeIdentity identity)
         // A declared `partial class Program` also owns the project's top-level statements.
         foreach (var tls in identity.TopLevelStatementFiles(sym))
         {
+            if (restrictFile is not null && tls.FileKey != restrictFile) continue;
             var globals = ((CompilationUnitSyntax)tls.Tree.GetRoot()).Members.OfType<GlobalStatementSyntax>().ToList();
             var main = SynthesizeMain(globals, typeId, tls, tls.FileKey != ownerFileKey ? tls.FileKey : null);
             callables[main.Signature] = main;
