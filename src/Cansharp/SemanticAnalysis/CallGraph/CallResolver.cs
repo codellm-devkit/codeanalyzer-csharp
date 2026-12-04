@@ -158,10 +158,20 @@ internal sealed class CallResolver(
         if (typeId is null) return null;
 
         // Accessor methods (property get/set) use the #get/#set member key, not SignatureOf.
+        // Accessors use their member key, not SignatureOf: Name#get/#set, this[<params>]#get/#set
+        // (§4.8), Name#add/#remove (§4.9).
+        string Stem() => method.AssociatedSymbol switch
+        {
+            IPropertySymbol { IsIndexer: true } ix => CanId.IndexerKey(ix),
+            { } assoc => assoc.Name,
+            _ => method.Name,
+        };
         string memberSig = method.MethodKind switch
         {
-            MethodKind.PropertyGet => (method.AssociatedSymbol?.Name ?? method.Name) + "#get",
-            MethodKind.PropertySet => (method.AssociatedSymbol?.Name ?? method.Name) + "#set",
+            MethodKind.PropertyGet => Stem() + "#get",
+            MethodKind.PropertySet => Stem() + "#set",
+            MethodKind.EventAdd => Stem() + "#add",
+            MethodKind.EventRemove => Stem() + "#remove",
             _ => sig,
         };
         return canId.Member(typeId, memberSig);

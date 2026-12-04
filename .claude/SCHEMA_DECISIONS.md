@@ -121,6 +121,8 @@ Design loop run node by node with the user. Not yet implemented; ships together 
 - **D-event-accessors.** Custom `add`/`remove` bodies become `Name#add` / `Name#remove` callables (kind `method`).
 - **D-type-spelling.** The signatureOf spelling applies to every type-valued field. `?` is kept in declaration fields only.
 - **D-supertypes.** `base_types` / `interfaces` stay names until roadmap Group A (a recorded divergence from canonical `id[]`).
+- **D-primary-base-call** (decision 19). The `: Base(args)` in a primary constructor's base list is a call node (`is_constructor_call`) resolved to the base `.ctor`, the same as an explicit `: base(..)`.
+- **D-init-per-file** (decision 20). A partial type's initializers in a non-owner file go to `<init>$N()` / `<clinit>$N()` with `declared_in`, where N = that file's first 1-based position in `parts`. `@` and file keys are excluded from the key: `@` is the body-local delimiter, and file keys contain `/`.
 
 ## Deferred (NOT in the L2 build)
 

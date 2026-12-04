@@ -142,7 +142,7 @@ public sealed record FieldNode
 public sealed record Callable
 {
     [JsonPropertyName("id")] public required string Id { get; init; }
-    // kind ∈ function | method | constructor | initializer | lambda
+    // kind ∈ function | method | constructor | initializer | lambda  (initializer: <init>/<clinit>, §4.9)
     [JsonPropertyName("kind")] public required string Kind { get; init; }
     [JsonPropertyName("signature")] public required string Signature { get; init; }
 
@@ -182,6 +182,12 @@ public sealed record Callable
     [JsonPropertyName("declared_in")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DeclaredIn { get; init; }
+
+    // §4.9 (decision 10): a compiler-synthesized callable (implicit .ctor(), <init>/<clinit>).
+    // Typed, as Java's JCallable.is_implicit; replaces the earlier modifiers: ["implicit"].
+    [JsonPropertyName("is_implicit")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsImplicit { get; init; }
 
     // body holds ONLY call nodes at L1 (keyed by local id "line:col"), callee:null.
     [JsonPropertyName("body")]

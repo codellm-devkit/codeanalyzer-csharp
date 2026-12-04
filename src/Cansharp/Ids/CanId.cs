@@ -84,7 +84,7 @@ public sealed class CanId
             sb.Append('<').Append(string.Join(",", method.TypeParameters.Select(tp => tp.Name))).Append('>');
 
         sb.Append('(');
-        sb.Append(string.Join(",", method.Parameters.Select(p => p.Type.ToDisplayString(SigFormat))));
+        sb.Append(ParameterList(method.Parameters));
         sb.Append(')');
 
         // Return type appended (constructors and void methods handled by MethodName/ReturnType).
@@ -93,6 +93,26 @@ public sealed class CanId
 
         return sb.ToString();
     }
+
+    /// <summary>
+    /// The comma-joined parameter types of a signature, each by-ref one prefixed with its C# ref
+    /// kind (spec §4.8: <c>M(ref System.Int32)</c>, <c>out</c>, <c>in</c>, <c>ref readonly</c>), so
+    /// overloads that differ only by ref kind get distinct ids. <c>params</c> is not encoded.
+    /// </summary>
+    public static string ParameterList(IEnumerable<IParameterSymbol> parameters) =>
+        string.Join(",", parameters.Select(p => RefPrefix(p.RefKind) + p.Type.ToDisplayString(SigFormat)));
+
+    private static string RefPrefix(RefKind rk) => rk switch
+    {
+        RefKind.Ref => "ref ",
+        RefKind.Out => "out ",
+        RefKind.In => "in ",
+        RefKind.RefReadOnlyParameter => "ref readonly ",
+        _ => "",
+    };
+
+    /// <summary>An indexer accessor's member key stem (§4.8): <c>this[System.Int32]</c>.</summary>
+    public static string IndexerKey(IPropertySymbol indexer) => $"this[{ParameterList(indexer.Parameters)}]";
 
     private static string MethodName(IMethodSymbol m) => m.MethodKind switch
     {

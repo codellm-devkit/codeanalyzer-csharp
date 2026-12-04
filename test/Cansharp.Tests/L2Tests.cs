@@ -220,12 +220,13 @@ public sealed class L2Tests : IDisposable
         var d = Analyze(2);
         var type = d.Application.SymbolTable["A.cs"].Types;
 
-        // The implicit ctor is present as a span-less callable with modifier "implicit".
+        // The implicit ctor is present as a span-less callable with typed is_implicit (decision 10).
         var dep = type["Dep"];
         Assert.Contains(".ctor()", dep.Callables!.Keys);
         var ctor = dep.Callables![".ctor()"];
         Assert.Null(ctor.Span);
-        Assert.Contains("implicit", ctor.Modifiers!);
+        Assert.True(ctor.IsImplicit);
+        Assert.Null(ctor.Modifiers);
 
         // new Dep() resolves to that in-project id, not an @external leaf.
         var make = type["A"].Callables!.Values.Single(c => c.Signature.StartsWith("Make("));
