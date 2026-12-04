@@ -27,8 +27,11 @@ public sealed class L1EnumerationTests : IDisposable
     private AnalysisDocument Analyze(int level) =>
         new Analyzer("0.2.0").Analyze(new AnalysisOptions { Input = _dir, AnalysisLevel = level });
 
+    // Recursive: nested types live under their enclosing type's `types` (spec §4.3).
     private static IEnumerable<TypeNode> AllTypes(AnalysisDocument d) =>
-        d.Application.SymbolTable.Values.SelectMany(m => m.Types.Values);
+        d.Application.SymbolTable.Values.SelectMany(m => Walk(m.Types));
+    private static IEnumerable<TypeNode> Walk(Dictionary<string, TypeNode>? types) =>
+        (types ?? new()).Values.SelectMany(t => new[] { t }.Concat(Walk(t.Types)));
     private static IEnumerable<Callable> AllCallables(AnalysisDocument d) =>
         AllTypes(d).SelectMany(t => t.Callables?.Values ?? Enumerable.Empty<Callable>());
     private static IEnumerable<BodyNode> AllCalls(AnalysisDocument d) =>

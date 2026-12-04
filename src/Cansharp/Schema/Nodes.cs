@@ -131,6 +131,12 @@ public sealed record FieldNode
     [JsonPropertyName("is_auto")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsAuto { get; init; }
+
+    // §4.7: present only when this member is written in a file other than its type's owner
+    // module (a cross-file partial). Its span, and its call nodes' spans, index that file's source.
+    [JsonPropertyName("declared_in")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeclaredIn { get; init; }
 }
 
 public sealed record Callable
@@ -170,6 +176,12 @@ public sealed record Callable
     [JsonPropertyName("is_iterator")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsIterator { get; init; }
+
+    // §4.7: present only when this member is written in a file other than its type's owner
+    // module (a cross-file partial). Its span, and its call nodes' spans, index that file's source.
+    [JsonPropertyName("declared_in")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeclaredIn { get; init; }
 
     // body holds ONLY call nodes at L1 (keyed by local id "line:col"), callee:null.
     [JsonPropertyName("body")]
@@ -226,6 +238,17 @@ public sealed record TypeNode
     [JsonPropertyName("fields")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public Dictionary<string, FieldNode>? Fields { get; init; }
+
+    // §4.3: nested types, keyed by name-with-arity, stored only under their enclosing type.
+    [JsonPropertyName("types")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public Dictionary<string, TypeNode>? Types { get; init; }
+
+    // §4.7: present only when this member is written in a file other than its type's owner
+    // module (a cross-file partial). Its span, and its call nodes' spans, index that file's source.
+    [JsonPropertyName("declared_in")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeclaredIn { get; init; }
 }
 
 public sealed record TypePart

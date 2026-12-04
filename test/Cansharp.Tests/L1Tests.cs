@@ -76,11 +76,11 @@ public sealed class L1Tests : IDisposable
             public delegate bool Predicate(int value);
             """);
         var types = Analyze().Application.SymbolTable["A.cs"].Types;
-        Assert.Equal("record", types["Money"].Kind);
-        Assert.Equal("record_struct", types["Point"].Kind);
-        Assert.Equal("delegate", types["Predicate"].Kind);
-        Assert.NotNull(types["Predicate"].InvokeSignature);
-        Assert.Equal(2, types["Money"].PositionalParameters!.Count);
+        Assert.Equal("record", types["N.Money"].Kind);
+        Assert.Equal("record_struct", types["N.Point"].Kind);
+        Assert.Equal("delegate", types["N.Predicate"].Kind);
+        Assert.NotNull(types["N.Predicate"].InvokeSignature);
+        Assert.Equal(2, types["N.Money"].PositionalParameters!.Count);
     }
 
     [Fact]
