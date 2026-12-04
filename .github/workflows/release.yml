@@ -1,0 +1,227 @@
+name: Release (binaries + Python wheels)
+
+# Publishes the cansharp (codeanalyzer-csharp) analyzer on a vX.Y.Z tag:
+#   1. raw per-platform binaries (+ SHA256) as GitHub Release assets,
+#   2. platform-tagged Python wheels to PyPI as `codeanalyzer-csharp` (Trusted Publishing / OIDC),
+#   3. a Homebrew formula pushed to codellm-devkit/homebrew-tap (stable tags only).
+#
+# Binaries are framework-dependent single-file .NET apps (they need the .NET 10 runtime), cross-
+# published for every runtime identifier from one Linux host. See packaging/python/build_wheels.sh
+# for why not self-contained single-file. Mirrors codeanalyzer-go's release.yml.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write          # create the GitHub Release + delete the tag on failure
+  id-token: write          # PyPI Trusted Publishing (OIDC) -- no API token
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      # vX.Y.Z -> X.Y.Z. A SemVer pre-release suffix (vX.Y.Z-rc.N) marks a pre-release: not
+      # "latest" on GitHub, no Homebrew update. A manual run (no tag) builds 0.0.0-dev and publishes nothing.
+      - name: Determine version
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            version="${GITHUB_REF#refs/tags/v}"
+          else
+            version="$(sed -n 's/^const string Version = "\([^"]*\)";.*/\1/p' src/Cansharp/Program.cs)-dev"
+          fi
+          prerelease=false
+          [[ "$version" == *-* ]] && prerelease=true
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo ">>> Releasing version $version (prerelease=$prerelease)"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # ----- gates: a broken or mis-versioned build must not produce a release -----
+      - name: Run tests and eval gates
+        id: test
+        continue-on-error: true
+        run: |
+          set -e
+          # The tag must equal the analyzer's own version (what analysis.json reports).
+          analyzer="$(sed -n 's/^const string Version = "\([^"]*\)";.*/\1/p' src/Cansharp/Program.cs)"
+          tagver="${{ steps.ver.outputs.version }}"
+          [[ "${tagver%%-*}" == "$analyzer" ]] || { echo "tag $tagver != Program.cs Version $analyzer"; exit 1; }
+          dotnet test test/Cansharp.Tests --nologo
+          scripts/eval_l2.sh fixtures/Constructs.E2E fixtures/CallGraph.L2 fixtures/Console.Basic
+          scripts/eval_e2e.sh --json-only fixtures/Constructs.E2E
+
+      - name: Delete tag on failure
+        if: steps.test.outcome == 'failure' && startsWith(github.ref, 'refs/tags/')
+        run: |
+          echo "Gates failed. Deleting tag ${GITHUB_REF#refs/tags/}..."
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git push --delete origin "${GITHUB_REF#refs/tags/}"
+          exit 1
+
+      - name: Fail if gates failed (non-tag runs)
+        if: steps.test.outcome == 'failure'
+        run: exit 1
+
+      - name: Install Python build tooling
+        run: python -m pip install --upgrade build wheel hatchling
+
+      - name: Build platform wheels (dotnet publish per runtime identifier)
+        working-directory: packaging/python
+        env:
+          PKG_VERSION: ${{ steps.ver.outputs.version }}
+        run: ./build_wheels.sh
+
+      - name: Extract raw binaries from wheels (for the GitHub Release)
+        working-directory: packaging/python
+        run: |
+          mkdir -p ../../release-bins
+          for whl in dist/*.whl; do
+            plat="$(basename "$whl" .whl | sed 's/.*-py3-none-//')"
+            tmp="$(mktemp -d)"
+            python -m zipfile -e "$whl" "$tmp"
+            bin="$(find "$tmp/codeanalyzer_csharp/_bin" -type f -name 'cansharp*')"
+            ext=""; [[ "$bin" == *.exe ]] && ext=".exe"
+            cp "$bin" "../../release-bins/cansharp-${plat}${ext}"
+          done
+          chmod +x ../../release-bins/cansharp-*   # zip extraction drops the exec bit
+          ( cd ../../release-bins && sha256sum cansharp-* > SHA256SUMS )
+          ls -lh ../../release-bins; cat ../../release-bins/SHA256SUMS
+
+      - name: Build changelog (from merged PRs)
+        id: changelog
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: mikepenz/release-changelog-builder-action@v5
+        with:
+          configuration: ".github/configuration.json"
+          failOnError: "false"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compose release notes
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          PRERELEASE: ${{ steps.ver.outputs.prerelease }}
+          CHANGELOG: ${{ steps.changelog.outputs.changelog }}
+        run: |
+          REPO="codellm-devkit/codeanalyzer-csharp"
+          BASE="https://github.com/$REPO/releases/download/v$VERSION"
+          if [[ "$PRERELEASE" == "true" ]]; then
+            BREW_SECTION="Homebrew: not published for pre-releases."
+          else
+            BREW_SECTION="$(printf 'Homebrew:\n\n    brew install codellm-devkit/homebrew-tap/codeanalyzer-csharp')"
+          fi
+          cat > "$RUNNER_TEMP/RELEASE_BODY.md" <<EOF
+          ## Install codeanalyzer-csharp v$VERSION
+
+          Requires the .NET 10 runtime. Full-fidelity analysis of a .NET project also needs the
+          .NET SDK and a prior \`dotnet restore\` of that project.
+
+          PyPI:
+
+              pip install codeanalyzer-csharp==$VERSION
+
+          $BREW_SECTION
+
+          ## Download
+
+          | File | Platform |
+          | --- | --- |
+          | [cansharp-macosx_11_0_arm64]($BASE/cansharp-macosx_11_0_arm64) | Apple Silicon macOS |
+          | [cansharp-macosx_10_12_x86_64]($BASE/cansharp-macosx_10_12_x86_64) | Intel macOS |
+          | [cansharp-manylinux2014_x86_64]($BASE/cansharp-manylinux2014_x86_64) | x86-64 Linux |
+          | [cansharp-manylinux2014_aarch64]($BASE/cansharp-manylinux2014_aarch64) | ARM64 Linux |
+          | [cansharp-win_amd64.exe]($BASE/cansharp-win_amd64.exe) | x64 Windows |
+          | [SHA256SUMS]($BASE/SHA256SUMS) | checksums |
+
+          ## Changelog
+
+          $CHANGELOG
+          EOF
+          cat "$RUNNER_TEMP/RELEASE_BODY.md"
+
+      - name: Publish GitHub Release (raw binaries)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-bins/*
+          body_path: ${{ runner.temp }}/RELEASE_BODY.md
+          prerelease: ${{ steps.ver.outputs.prerelease == 'true' }}
+          make_latest: ${{ steps.ver.outputs.prerelease == 'true' && 'false' || 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish wheels to PyPI (Trusted Publishing / OIDC)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: packaging/python/dist
+          skip-existing: true   # idempotent re-runs: a version already on PyPI is skipped
+
+      # Hand the exact uploaded binaries to the homebrew job, so formula checksums match.
+      - name: Upload release binaries for the homebrew job
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bins
+          path: release-bins/
+
+  # Separate job so a tap-push failure (e.g. a missing HOMEBREW_TAP_TOKEN) is isolated from PyPI and
+  # the GitHub Release, and can be re-run alone. Skipped for pre-release tags.
+  homebrew:
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Derive version from tag
+        id: ver
+        run: echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+
+      - name: Download release binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bins
+          path: release-bins
+
+      - name: Generate Homebrew formula
+        env:
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          ./packaging/homebrew/generate_formula.sh release-bins > codeanalyzer-csharp.rb
+          cat codeanalyzer-csharp.rb
+
+      - name: Push formula to codellm-devkit/homebrew-tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}   # PAT with write access to homebrew-tap
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/codellm-devkit/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp codeanalyzer-csharp.rb tap/Formula/codeanalyzer-csharp.rb
+          cd tap
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/codeanalyzer-csharp.rb
+          git commit -m "codeanalyzer-csharp ${VERSION}" || { echo "no formula change"; exit 0; }
+          git push

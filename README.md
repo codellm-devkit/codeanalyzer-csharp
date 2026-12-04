@@ -1,8 +1,26 @@
 # codeanalyzer-csharp (`cansharp`)
 
 A Roslyn-based static analyzer for C# that emits the canonical CLDK analysis schema v2
-(`analysis.json` + a Neo4j projection). Distributed on PyPI as `cansharp`; consumed by the
-`csharp` model package in `python-sdk`.
+(`analysis.json` + a Neo4j projection). Distributed on PyPI as `codeanalyzer-csharp` (the binary is
+`cansharp`), for the CLDK `python-sdk`.
+
+## Install
+
+Requires the **.NET 10 runtime**. Full-fidelity analysis of a .NET project also needs the .NET SDK
+(its targeting packs) and a prior `dotnet restore` of the project.
+
+```sh
+pip install codeanalyzer-csharp                          # installs `cansharp` and `codeanalyzer-csharp`
+brew install codellm-devkit/homebrew-tap/codeanalyzer-csharp
+```
+
+Raw binaries for macOS (arm64, x64), Linux (x64, arm64) and Windows (x64) are attached to each
+[GitHub Release](https://github.com/codellm-devkit/codeanalyzer-csharp/releases), with `SHA256SUMS`.
+They're framework-dependent single-file builds; `packaging/python/build_wheels.sh` explains why.
+
+Releases are cut by pushing a `vX.Y.Z` tag that matches `const string Version` in
+`src/Cansharp/Program.cs`; `.github/workflows/release.yml` gates on the tests and evals, then
+publishes all three channels.
 
 ## Build & test
 
