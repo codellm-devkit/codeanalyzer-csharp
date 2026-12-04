@@ -53,7 +53,7 @@ public sealed class SymbolTableBuilder(CanId canId)
         var globals = root.Members.OfType<GlobalStatementSyntax>().ToList();
         if (globals.Count > 0)
         {
-            var (progKey, progNode) = SynthesizeProgram(globals, moduleId, spans);
+            var (progKey, progNode) = SynthesizeProgram(globals, moduleId, spans, model);
             types[progKey] = progNode;
         }
 
@@ -96,6 +96,14 @@ public sealed class SymbolTableBuilder(CanId canId)
                     AddCallable(m, model, typeId, spans, callables); break;
                 case ConstructorDeclarationSyntax c:
                     AddCallable(c, model, typeId, spans, callables); break;
+                // E7: operators, conversion operators and finalizers are ordinary methods to the
+                // CLR (op_Addition, op_Implicit, Finalize) — same id formatter, bodies walked.
+                case OperatorDeclarationSyntax op:
+                    AddCallable(op, model, typeId, spans, callables); break;
+                case ConversionOperatorDeclarationSyntax conv:
+                    AddCallable(conv, model, typeId, spans, callables); break;
+                case DestructorDeclarationSyntax dtor:
+                    AddCallable(dtor, model, typeId, spans, callables); break;
                 case PropertyDeclarationSyntax p:
                     AddProperty(p, model, typeId, spans, fields, callables); break;
                 case IndexerDeclarationSyntax ix:
@@ -104,6 +112,10 @@ public sealed class SymbolTableBuilder(CanId canId)
                     AddEvent(e, model, typeId, spans, fields, callables); break;
                 case FieldDeclarationSyntax f:
                     AddPlainField(f, model, typeId, spans, fields); break;
+                // E1: `event T X, Y;` — the common event form (EventFieldDeclarationSyntax is a
+                // sibling of FieldDeclarationSyntax, not a subtype).
+                case EventFieldDeclarationSyntax ef:
+                    AddFieldLikeEvent(ef, model, typeId, spans, fields); break;
             }
         }
 
@@ -158,7 +170,7 @@ public sealed class SymbolTableBuilder(CanId canId)
 
     // D18: synthesize the compiler's Program/<Main>$ wrapper for a top-level-statement file.
     private (string key, TypeNode node) SynthesizeProgram(
-        List<GlobalStatementSyntax> globals, string moduleId, SpanFactory spans)
+        List<GlobalStatementSyntax> globals, string moduleId, SpanFactory spans, SemanticModel model)
     {
         const string typeName = "Program";
         const string sig = "<Main>$(System.String[])System.Void";
@@ -169,7 +181,7 @@ public sealed class SymbolTableBuilder(CanId canId)
         var lastLoc = globals[^1].GetLocation();
         var mainSpan = SynthSpan(firstLoc, lastLoc, spans);
 
-        var body = BuildCallSitesFromNodes(globals, spans);
+        var body = BuildCallSitesFromNodes(globals, spans, model);
 
         var main = new Callable
         {
@@ -231,7 +243,9 @@ public sealed class SymbolTableBuilder(CanId canId)
         Dictionary<string, Callable> callables)
     {
         // Only reference-ish types that can be `new`-ed with no args and declare no ctor.
-        if (sym.IsStatic || sym.IsAbstract || sym.TypeKind == Microsoft.CodeAnalysis.TypeKind.Interface) return;
+        // E2: enums are not new-able through a constructor; Roslyn still reports one, skip it.
+        if (sym.IsStatic || sym.IsAbstract
+            || sym.TypeKind is Microsoft.CodeAnalysis.TypeKind.Interface or Microsoft.CodeAnalysis.TypeKind.Enum) return;
         if (decl is InterfaceDeclarationSyntax) return;
 
         var implicitCtor = sym.InstanceConstructors.FirstOrDefault(
@@ -259,18 +273,23 @@ public sealed class SymbolTableBuilder(CanId canId)
         bool isIterator = body is not null && body.DescendantNodes()
             .OfType<YieldStatementSyntax>().Any();
 
+        // E3: instance and static constructors are both kind "constructor".
+        bool isCtor = sym.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor;
+        var method = decl as BaseMethodDeclarationSyntax;
         return new Callable
         {
             Id = canId.Member(typeId, sig),
-            Kind = sym.MethodKind == MethodKind.Constructor ? "constructor" : "method",
+            Kind = isCtor ? "constructor" : "method",
             Signature = sig,
             Span = spans.From(decl),
             Parameters = sym.Parameters.Select(p => ToParameter(p)).ToList() is { Count: > 0 } ps ? ps : null,
-            ReturnType = sym.MethodKind == MethodKind.Constructor ? null : sym.ReturnType.ToDisplayString(),
-            Modifiers = Modifiers((decl as BaseMethodDeclarationSyntax)?.Modifiers ?? default),
+            ReturnType = isCtor ? null : sym.ReturnType.ToDisplayString(),
+            Modifiers = Modifiers(method?.Modifiers ?? default),
+            // E5: method/constructor attributes ([HttpGet], [Fact], ...) — the existing slot.
+            Decorators = method is null ? null : Attributes(method.AttributeLists, spans),
             IsAsync = sym.IsAsync,
             IsIterator = isIterator,
-            Body = BuildCallSites(body, arrow, spans),
+            Body = BuildCallSitesFromNodes(BodyScopes(decl), spans, model),
         };
     }
 
@@ -313,7 +332,7 @@ public sealed class SymbolTableBuilder(CanId canId)
                 Signature = asig,
                 Span = spans.From(p.ExpressionBody!),
                 ReturnType = sym.Type.ToDisplayString(),
-                Body = BuildCallSites(null, p.ExpressionBody, spans),
+                Body = BuildCallSites(null, p.ExpressionBody, spans, model),
             };
             return;
         }
@@ -330,7 +349,7 @@ public sealed class SymbolTableBuilder(CanId canId)
                 Signature = asig,
                 Span = spans.From(acc),
                 ReturnType = suffix == "#get" ? sym.Type.ToDisplayString() : "System.Void",
-                Body = BuildCallSites(acc.Body, acc.ExpressionBody, spans),
+                Body = BuildCallSites(acc.Body, acc.ExpressionBody, spans, model),
             };
         }
     }
@@ -354,7 +373,7 @@ public sealed class SymbolTableBuilder(CanId canId)
                 Signature = "this[]#get",
                 Span = spans.From(ix.ExpressionBody),
                 ReturnType = sym.Type.ToDisplayString(),
-                Body = BuildCallSites(null, ix.ExpressionBody, spans),
+                Body = BuildCallSites(null, ix.ExpressionBody, spans, model),
             };
             return;
         }
@@ -370,7 +389,7 @@ public sealed class SymbolTableBuilder(CanId canId)
                 Signature = asig,
                 Span = spans.From(acc),
                 ReturnType = suffix == "#get" ? sym.Type.ToDisplayString() : "System.Void",
-                Body = BuildCallSites(acc.Body, acc.ExpressionBody, spans),
+                Body = BuildCallSites(acc.Body, acc.ExpressionBody, spans, model),
             };
         }
     }
@@ -420,6 +439,27 @@ public sealed class SymbolTableBuilder(CanId canId)
         };
     }
 
+    // E1: field-like events. The compiler synthesizes add/remove and the backing delegate field,
+    // so is_auto (D-props: compiler-synthesized backing) and no #add/#remove callables.
+    private void AddFieldLikeEvent(
+        EventFieldDeclarationSyntax ef, SemanticModel model, string typeId, SpanFactory spans,
+        Dictionary<string, FieldNode> fields)
+    {
+        foreach (var v in ef.Declaration.Variables)
+        {
+            if (model.GetDeclaredSymbol(v) is not IEventSymbol sym) continue;
+            fields[sym.Name] = new FieldNode
+            {
+                Id = canId.Member(typeId, sym.Name),
+                Kind = "event",
+                Type = sym.Type.ToDisplayString(),
+                Modifiers = Modifiers(ef.Modifiers),
+                Span = spans.From(v),
+                IsAuto = true,
+            };
+        }
+    }
+
     private void AddPlainField(
         FieldDeclarationSyntax f, SemanticModel model, string typeId, SpanFactory spans,
         Dictionary<string, FieldNode> fields)
@@ -441,26 +481,43 @@ public sealed class SymbolTableBuilder(CanId canId)
     // ---- call sites (L1 body: call nodes only, callee:null) ----
 
     private static Dictionary<string, BodyNode>? BuildCallSites(
-        BlockSyntax? body, ArrowExpressionClauseSyntax? arrow, SpanFactory spans)
+        BlockSyntax? body, ArrowExpressionClauseSyntax? arrow, SpanFactory spans, SemanticModel model)
     {
         SyntaxNode? scope = (SyntaxNode?)body ?? arrow;
         if (scope is null) return null;
-        return BuildCallSitesFromNodes(new[] { scope }, spans);
+        return BuildCallSitesFromNodes(new[] { scope }, spans, model);
+    }
+
+    /// <summary>
+    /// The syntax scopes whose call sites belong to a method-like declaration, in source order:
+    /// a constructor's `: base(..)`/`: this(..)` initializer (E6) first, then its block or arrow
+    /// body. CallResolver uses this same routine so L1 and L2 key identically.
+    /// </summary>
+    public static List<SyntaxNode> BodyScopes(SyntaxNode decl)
+    {
+        var scopes = new List<SyntaxNode>(2);
+        if (decl is ConstructorDeclarationSyntax { Initializer: { } init }) scopes.Add(init);
+        if (decl is BaseMethodDeclarationSyntax m)
+        {
+            if (m.Body is not null) scopes.Add(m.Body);
+            else if (m.ExpressionBody is not null) scopes.Add(m.ExpressionBody);
+        }
+        return scopes;
     }
 
     // Shared invocation collector over one or more syntax scopes (used by ordinary callable
     // bodies and by the D18 synthesized <Main>$ over top-level statements). Keying is delegated to
     // CallSiteKeyer so L1 (recording) and L2 (callee backfill) cannot drift.
     private static Dictionary<string, BodyNode>? BuildCallSitesFromNodes(
-        IEnumerable<SyntaxNode> scopes, SpanFactory spans)
+        IEnumerable<SyntaxNode> scopes, SpanFactory spans, SemanticModel model)
     {
         var result = new Dictionary<string, BodyNode>();
-        foreach (var site in CallSiteKeyer.Walk(scopes))
+        foreach (var site in CallSiteKeyer.Walk(scopes, model))
         {
             result[site.Key] = new BodyNode
             {
                 Kind = "call",
-                Span = spans.From(site.Expression),
+                Span = spans.From(site.Location),
                 Callee = null,                       // the one refinement slot; backfilled at L2
                 Arguments = null,
                 IsConstructorCall = site.IsConstructor,  // syntactic fact, known at L1

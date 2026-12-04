@@ -84,6 +84,30 @@ surface change. Anchored on codeanalyzer-go L2 + Java/Python SDK models.
   same `can://` ids; no edge for `null`/`is_dynamic` callees. Full-depth graph regardless of
   `-a` level.
 
+## Construct-coverage fixes (2026-12-02, maintaining-cldk; found by scripts/eval_e2e.sh)
+
+Contract-neutral: each emits node kinds, fields and ids the v2 schema already defines, so no
+spec amendment. Gated by `test/Cansharp.Tests/ConstructCoverageTests.cs` and the
+`fixtures/Constructs.E2E/probes.json` probes.
+
+- **Field-like events** (`event T X, Y;`, EventFieldDeclarationSyntax) emit `field` nodes,
+  `kind: event`, `is_auto: true` — the D-props shape that accessor-form events already had.
+- **Enums** get no synthetic implicit `.ctor()` (D-L2-implicit-ctor excludes them like interfaces).
+- **Static constructors** are `kind: constructor` (was `method`), no `return_type`.
+- **`nameof(..)`** is not a `call` node (it is a compile-time constant; a user method named
+  `nameof` still is).
+- **Callable decorators** are populated from method/constructor/operator attribute lists.
+- **Constructor initializers** `: base(..)` / `: this(..)` are `call` nodes in the constructor's
+  body, `is_constructor_call: true`, resolved to the chained `.ctor` — extends
+  D-L2-constructor-calls. Keyed/spanned at the `base`/`this` keyword.
+- **Operators, conversion operators, finalizers** are callables (`kind: method`) keyed by the
+  existing `SignatureOf` (`op_Addition(..)`, `op_Implicit(..)`, `Finalize()`); bodies walked.
+
+Still contract-moving (not done here): field-/property-initializer calls (needs an `initializer`
+callable identity), event `#add`/`#remove` accessors (new member-key suffix), enum members,
+primary-constructor and local-function callables, @external ids with the declaring type,
+overload-safe indexer/ref ids, Neo4j label/constraint/property changes.
+
 ## Deferred (NOT in the L2 build)
 
 - **D-cfg.** C#-specific CFG edge kinds `await_resume` / `yield_resume` are **deferred to the L3

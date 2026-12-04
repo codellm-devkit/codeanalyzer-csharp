@@ -98,6 +98,13 @@ internal sealed class CallResolver(
                         AddMethodScope(m, typeId, index); break;
                     case ConstructorDeclarationSyntax c:
                         AddMethodScope(c, typeId, index); break;
+                    // E7: mirror SymbolTableBuilder — operators, conversions, finalizers.
+                    case OperatorDeclarationSyntax op:
+                        AddMethodScope(op, typeId, index); break;
+                    case ConversionOperatorDeclarationSyntax conv:
+                        AddMethodScope(conv, typeId, index); break;
+                    case DestructorDeclarationSyntax dtor:
+                        AddMethodScope(dtor, typeId, index); break;
                     case PropertyDeclarationSyntax p:
                         AddPropertyScopes(p, typeId, index); break;
                     case IndexerDeclarationSyntax ix:
@@ -113,9 +120,10 @@ internal sealed class CallResolver(
         BaseMethodDeclarationSyntax decl, string typeId, Dictionary<string, List<SyntaxNode>> index)
     {
         if (model.GetDeclaredSymbol(decl) is not IMethodSymbol sym) return;
-        SyntaxNode? scope = (SyntaxNode?)decl.Body ?? decl.ExpressionBody;
-        if (scope is null) return;
-        index[canId.Member(typeId, CanId.SignatureOf(sym))] = new List<SyntaxNode> { scope };
+        // The same scope list L1 walked (ctor initializer first, E6) so keys line up exactly.
+        var scopes = SymbolTableBuilder.BodyScopes(decl);
+        if (scopes.Count == 0) return;
+        index[canId.Member(typeId, CanId.SignatureOf(sym))] = scopes;
     }
 
     private void AddPropertyScopes(
@@ -169,12 +177,12 @@ internal sealed class CallResolver(
         // Start from the L1 body (preserves any site we don't re-encounter, unchanged).
         foreach (var (k, v) in callable.Body) newBody[k] = v;
 
-        foreach (var site in CallSiteKeyer.Walk(scopes))
+        foreach (var site in CallSiteKeyer.Walk(scopes, model))
         {
             if (!newBody.TryGetValue(site.Key, out var node)) continue; // keyer parity guarantees hit
             newBody[site.Key] = site.IsConstructor
-                ? ResolveConstructor(callable.Id, (BaseObjectCreationExpressionSyntax)site.Expression, node)
-                : ResolveInvocation(callable.Id, (InvocationExpressionSyntax)site.Expression, node);
+                ? ResolveConstructor(callable.Id, site.Node, node)
+                : ResolveInvocation(callable.Id, (InvocationExpressionSyntax)site.Node, node);
         }
         return callable with { Body = newBody };
     }
@@ -221,12 +229,12 @@ internal sealed class CallResolver(
     }
 
     /// <summary>
-    /// Resolve an object-creation (`new T(...)`, implicit `new()`) to its constructor callable id
-    /// and record an edge (D-L2-constructor-calls). is_constructor_call was set at L1. A creation
-    /// with no resolvable constructor (e.g. an unresolved type) stays callee:null.
+    /// Resolve an object-creation (`new T(...)`, implicit `new()`) or a constructor initializer
+    /// (`: base(..)` / `: this(..)`, E6) to its constructor callable id and record an edge
+    /// (D-L2-constructor-calls). is_constructor_call was set at L1. A creation with no resolvable
+    /// constructor (e.g. an unresolved type) stays callee:null.
     /// </summary>
-    private BodyNode ResolveConstructor(
-        string callerId, BaseObjectCreationExpressionSyntax creation, BodyNode node)
+    private BodyNode ResolveConstructor(string callerId, SyntaxNode creation, BodyNode node)
     {
         if (model.GetSymbolInfo(creation).Symbol is not IMethodSymbol ctor)
             return node; // unresolved type / no accessible ctor — honest gap
