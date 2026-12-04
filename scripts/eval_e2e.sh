@@ -99,7 +99,7 @@ PROBES=${PROBES:-}
 
 step "1/6 analyzer"
 if [ -n "${CANSHARP:-}" ]; then
-  # shellcheck disable=SC2206  # CANSHARP may be "dotnet path/to/Cansharp.dll"
+  # shellcheck disable=SC2206  # CANSHARP may be "dotnet path/to/cansharp.dll"
   RUN=( $CANSHARP )
   echo "   using $CANSHARP"
 else
@@ -107,8 +107,8 @@ else
   BUILD="${E2E_BUILD_DIR:-${TMPDIR:-/tmp}/cldk-e2e-cansharp}"
   dotnet build "$REPO/src/Cansharp" -c Release --nologo -o "$BUILD" >>"$LOG" 2>&1 \
     || { echo "analyzer build failed (see $LOG)" >&2; exit 2; }
-  RUN=( dotnet "$BUILD/Cansharp.dll" )
-  echo "   built $BUILD/Cansharp.dll from $REPO"
+  RUN=( dotnet "$BUILD/cansharp.dll" )
+  echo "   built $BUILD/cansharp.dll from $REPO"
 fi
 ID_FLAGS=( --application "$APP_NAME" --namespace "$APP_NS" )
 
