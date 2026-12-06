@@ -65,7 +65,7 @@ static AnalysisOptions ParseArgs(string[] args, out bool showHelp)
     string? input = null, output = null, app = null, ns = null;
     int level = 1, verbosity = 0;
     var emit = EmitTarget.Json;
-    bool skipTests = true;
+    bool skipTests = true, artifactText = false;
 
     for (int i = 0; i < args.Length; i++)
     {
@@ -91,6 +91,8 @@ static AnalysisOptions ParseArgs(string[] args, out bool showHelp)
                 break;
             case "--skip-tests": skipTests = true; break;
             case "--include-tests": skipTests = false; break;
+            case "--artifact-text": artifactText = true; break;
+            case "--no-artifact-text": artifactText = false; break;
             case "-v": verbosity++; break;
             default:
                 throw new IdentityException($"unknown flag '{a}'");
@@ -106,10 +108,12 @@ static AnalysisOptions ParseArgs(string[] args, out bool showHelp)
     {
         Input = input, Output = output, AnalysisLevel = level, Emit = emit,
         Application = app, Namespace = ns, SkipTests = skipTests, Verbosity = verbosity,
+        ArtifactText = artifactText,
     };
 }
 
 static string HelpText() =>
     "cansharp — codeanalyzer-csharp (C# → canonical CLDK analysis.json)\n" +
     "usage: cansharp -i <path> [-o <dir>] [-a 1|2] [--emit json|neo4j|schema]\n" +
-    "               [--application <name>] [--namespace <name>] [--include-tests]\n";
+    "               [--application <name>] [--namespace <name>] [--include-tests]\n" +
+    "               [--artifact-text]   (artifact source + config values; off by default)\n";

@@ -29,6 +29,8 @@ public static class Neo4jProjector
                 ProjectType(sb, type, $"(p:Module {{id: {Q(module.Id)}}})");
         }
 
+        ProjectArtifactLayer(sb, app);
+
         // L2 overlay. External callee nodes first (so CS_CALLS never dangles), then edges.
         foreach (var (_, ext) in app.ExternalSymbols ?? new())
             sb.AppendLine($"MERGE (e:CsNode:External {{id: {Q(ext.Id)}, name: {Q(ext.Name)}}});");
@@ -63,7 +65,59 @@ public static class Neo4jProjector
             ProjectType(sb, nested, $"(p:Type {{id: {Q(type.Id)}}})");
     }
 
-    private static string Q(string s) => "'" + s.Replace("\\", "\\\\").Replace("'", "\\'") + "'";
+    // Artifacts spec decision 19: the language-NEUTRAL layer shared with every analyzer (Python origin,
+    // Go/Java/TS). :Artifact carries the :CsNode marker (its id sits under this app's can:// prefix);
+    // :Package (purl-keyed) and :ConfigKey converge across analyzers, so they carry no marker. Nodes
+    // MERGE on id alone and SET their properties, so a re-run updates rather than forks them.
+    private static void ProjectArtifactLayer(StringBuilder sb, Application app)
+    {
+        foreach (var (_, a) in app.Artifacts ?? new())
+        {
+            sb.AppendLine($"MERGE (a:CsNode:Artifact {{id: {Q(a.Id)}}}) SET a.kind = 'artifact', a.path = {Q(a.Path)}, " +
+                          $"a.format = {Q(a.Format)}, a.roles = {QList(a.Roles ?? new())}, a.size_bytes = {a.SizeBytes}, " +
+                          $"a.sha256 = {Q(a.Sha256)}, a.source = {Q(a.Source)}, a.extraction = {Q(a.Extraction)};");
+            sb.AppendLine($"MATCH (app:Application {{id: {Q(app.Id)}}}), (a:Artifact {{id: {Q(a.Id)}}}) MERGE (app)-[:HAS_ARTIFACT]->(a);");
+            foreach (var k in a.ConfigKeys ?? new())
+            {
+                var props = $"k.key = {Q(k.Key)}, k.namespace = {Q(k.Namespace)}"
+                            + (k.Value is null ? "" : $", k.value = {Q(k.Value)}")
+                            + (k.Span is null ? "" : $", k.start_line = {k.Span.Start[0]}, k.end_line = {k.Span.End[0]}");
+                sb.AppendLine($"MERGE (k:ConfigKey {{id: {Q(k.Id)}}}) SET {props};");
+                sb.AppendLine($"MATCH (a:Artifact {{id: {Q(a.Id)}}}), (k:ConfigKey {{id: {Q(k.Id)}}}) MERGE (a)-[:DEFINES_CONFIG]->(k);");
+            }
+        }
+
+        var packagesEmitted = new HashSet<string>(StringComparer.Ordinal);   // one node per package
+        foreach (var d in app.Dependencies ?? new())
+        {
+            string rel = $"r.spec = {Q(d.Spec)}, r.direct = {(d.Direct ? "true" : "false")}, r.prov = {QList(d.Prov)}";
+            if (d.Kind == "project")
+            {
+                if (d.Target is null) continue;   // referenced csproj outside the analyzed tree
+                sb.AppendLine($"MATCH (a:Artifact {{id: {Q(d.DeclaredIn)}}}), (t:Artifact {{id: {Q(d.Target)}}}) " +
+                              $"MERGE (a)-[r:DECLARES_DEPENDENCY {{_k: 'project'}}]->(t) SET {rel};");
+                continue;
+            }
+            if (d.PackageId is not { } pid) continue;
+            if (packagesEmitted.Add(pid))
+                sb.AppendLine($"MERGE (p:Package {{id: {Q(pid)}}}) SET p.ecosystem = {Q(d.Ecosystem!)}, p.name = {Q(d.Name)};");
+            sb.AppendLine($"MATCH (a:Artifact {{id: {Q(d.DeclaredIn)}}}), (p:Package {{id: {Q(pid)}}}) " +
+                          $"MERGE (a)-[r:DECLARES_DEPENDENCY {{_k: {Q(d.Kind)}}}]->(p) SET {rel};");
+            // LOCKS: only a real lockfile artifact pins a version (restore output under obj/ is no artifact).
+            if (d.LockedVersion is { } v && d.Prov.Contains("lockfile"))
+            {
+                var dir = d.DeclaredIn[..(d.DeclaredIn.LastIndexOf('/') + 1)];
+                var lockId = dir + "packages.lock.json";
+                if (app.Artifacts?.Values.Any(x => x.Id == lockId) == true)
+                    sb.AppendLine($"MATCH (l:Artifact {{id: {Q(lockId)}}}), (p:Package {{id: {Q(pid)}}}) MERGE (l)-[r:LOCKS]->(p) SET r.version = {Q(v)};");
+            }
+        }
+    }
+
+    // Escape so every statement stays on one line (artifact `source` is multi-line text); Cypher
+    // understands \n / \r / \t escapes inside string literals.
+    private static string Q(string s) => "'" + s.Replace("\\", "\\\\").Replace("'", "\\'")
+        .Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t") + "'";
 
     private static string QList(IEnumerable<string> xs) =>
         "[" + string.Join(", ", xs.Select(Q)) + "]";

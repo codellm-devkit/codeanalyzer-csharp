@@ -23,6 +23,16 @@ public sealed record Application
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public List<CallGraphEdge>? CallGraph { get; init; }
 
+    // Artifacts spec (decisions 1–4, 12): recognized non-source files, keyed by repo-relative path.
+    [JsonPropertyName("artifacts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public Dictionary<string, Artifact>? Artifacts { get; init; }
+
+    // Artifacts spec (decisions 5–11): declared NuGet packages and project references.
+    [JsonPropertyName("dependencies")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public List<Dependency>? Dependencies { get; init; }
+
     // D-L2-external: library/BCL callees reached from this app, keyed by their @external id.
     [JsonPropertyName("external_symbols")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

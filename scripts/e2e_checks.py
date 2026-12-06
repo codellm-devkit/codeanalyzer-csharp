@@ -37,11 +37,14 @@ LABEL_OF_KIND = {"application": "Application", "module": "Module", "type": "Type
 MARKER = "CsNode"
 Q = r"'((?:[^'\\]|\\.)*)'"
 NODE_RE = re.compile(r"^MERGE \((\w+):([\w:]+) \{(.*)\}\);$")
+# Artifact layer: `MERGE (v:Labels {id: '...'}) SET v.k = <literal>, ...;`
+NODE_SET_RE = re.compile(r"^MERGE \((\w+):([\w:]+) \{id: " + Q + r"\}\) SET (.*);$")
+SET_PROP_RE = re.compile(r"\w+\.(\w+) = (" + Q + r"|\[[^\]]*\]|true|false|-?\d+)")
 PROP_RE = re.compile(r"(\w+): " + Q)
 REL_RE = re.compile(
     r"^MATCH \(\w+:(\w+) \{id: " + Q + r"\}\), \(\w+:(\w+) \{id: " + Q + r"\}\) "
-    r"MERGE \(\w+\)-\[(?:\w+)?:(\w+)\]->\(\w+\)"
-    r"(?: SET r\.weight = (\d+), r\.prov = \[(.*)\])?;$")
+    r"MERGE \(\w+\)-\[(?:\w+)?:(\w+)(?: \{_k: " + Q + r"\})?\]->\(\w+\)"
+    r"(?: SET (?:r\.weight = (\d+), r\.prov = \[(.*)\]|.*))?;$")
 
 out_lines = []
 counts = Counter()
@@ -93,6 +96,25 @@ def inventory(doc):
             nodes[c["id"]] = "Callable"; kinds[c["id"]] = c["kind"]
     for ext in (app.get("external_symbols") or {}).values():
         nodes[ext["id"]] = "External"
+    # Artifact layer (artifacts spec decision 19): neutral labels.
+    for art in (app.get("artifacts") or {}).values():
+        nodes[art["id"]] = "Artifact"; kinds[art["id"]] = "artifact"
+        rels.add(("HAS_ARTIFACT", app["id"], art["id"]))
+        for k in art.get("config_keys") or []:
+            nodes[k["id"]] = "ConfigKey"
+            rels.add(("DEFINES_CONFIG", art["id"], k["id"]))
+    art_ids = {a["id"] for a in (app.get("artifacts") or {}).values()}
+    for d in app.get("dependencies") or []:
+        if d.get("kind") == "project":
+            if d.get("target"): rels.add(("DECLARES_DEPENDENCY", d["declared_in"], d["target"]))
+            continue
+        if d.get("ecosystem") != "nuget": continue
+        pid = "pkg:nuget/" + d["name"].lower()
+        nodes[pid] = "Package"
+        rels.add(("DECLARES_DEPENDENCY", d["declared_in"], pid))
+        lock = d["declared_in"].rsplit("/", 1)[0] + "/packages.lock.json"
+        if d.get("locked_version") and "lockfile" in (d.get("prov") or []) and lock in art_ids:
+            rels.add(("LOCKS", lock, pid))
     for e in app.get("call_graph") or []:
         calls[(e["src"], e["dst"])] = (e["weight"], list(e["prov"]))
     return nodes, kinds, rels, calls
@@ -109,6 +131,14 @@ def parse_cypher(path):
             line = raw.rstrip("\n")
             if not line.strip():
                 continue
+            m = NODE_SET_RE.match(line)
+            if m:
+                props = {"id": unq(m.group(3))}
+                for pm in SET_PROP_RE.finditer(m.group(4)):
+                    k, v = pm.group(1), pm.group(2)
+                    props[k] = unq(v[1:-1]) if v.startswith("'") else v
+                nodes[props["id"]].append((m.group(2).split(":"), props))
+                continue
             m = NODE_RE.match(line)
             if m:
                 props = {k: unq(v) for k, v in PROP_RE.findall(m.group(3))}
@@ -116,7 +146,7 @@ def parse_cypher(path):
                 continue
             m = REL_RE.match(line)
             if m:
-                sl, s, dl, d, rt, w, prov = m.groups()
+                sl, s, dl, d, rt, _k, w, prov = m.groups()
                 s, d = unq(s), unq(d)
                 rels[(rt, s, d)] += 1
                 rel_endpoint_labels.append((rt, sl, dl))
@@ -137,8 +167,9 @@ def check_projection(doc, cypher_path, level):
     missing = [i for i in jn if i not in cn]
     extra = [i for i in cn if i not in jn]
     dup = [i for i, v in cn.items() if len(v) > 1]
+    UNMARKED = {"Package", "ConfigKey"}   # neutral, cross-analyzer nodes: no language marker
     wrong_label = [i for i in jn if i in cn and
-                   (MARKER not in cn[i][0][0] or jn[i] not in cn[i][0][0])]
+                   ((MARKER not in cn[i][0][0] and jn[i] not in UNMARKED) or jn[i] not in cn[i][0][0])]
     wrong_kind = [i for i, k in jk.items() if i in cn and cn[i][0][1].get("kind") != k]
     if missing: emit("FAIL", "proj.node_missing", f"{len(missing)} JSON nodes not projected, e.g. {missing[0]}")
     if extra: emit("FAIL", "proj.node_extra", f"{len(extra)} projected nodes absent from analysis.json, e.g. {extra[0]}")
@@ -180,7 +211,9 @@ def check_projection(doc, cypher_path, level):
         emit("FAIL", "proj.calls_weight_vs_sites", f"{len(unsupported)} edges whose weight != resolved call sites, e.g. {unsupported[0]}")
 
     # The projection must use the same relationship vocabulary everywhere (D16 prefix).
-    bad_rel = sorted({t for t, _, _ in cr if not t.startswith("CS_")})
+    # The artifact layer's relationships are language-neutral by design (artifacts spec decision 19).
+    NEUTRAL_RELS = {"HAS_ARTIFACT", "DECLARES_DEPENDENCY", "LOCKS", "DEFINES_CONFIG"}
+    bad_rel = sorted({t for t, _, _ in cr if not t.startswith("CS_") and t not in NEUTRAL_RELS})
     if bad_rel: emit("FAIL", "proj.rel_prefix", f"relationship types without the CS_ prefix: {bad_rel}")
     if other:
         emit("INFO", "proj.unparsed", f"{len(other)} Cypher statements not recognised by the checker, e.g. {other[0][:100]}")

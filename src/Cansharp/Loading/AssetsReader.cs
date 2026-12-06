@@ -86,7 +86,7 @@ public sealed class AssetsReader
     /// a bounded by-name search under the repo root. Returns null if none exist (graceful degrade —
     /// the project falls back to host TPA upstream).
     /// </summary>
-    private static string? LocateAssetsFile(string csprojAbsPath)
+    internal static string? LocateAssetsFile(string csprojAbsPath)
     {
         var projDir = Path.GetDirectoryName(csprojAbsPath)!;
         string projName = Path.GetFileNameWithoutExtension(csprojAbsPath);

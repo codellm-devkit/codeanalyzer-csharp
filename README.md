@@ -40,6 +40,10 @@ dotnet run --project src/Cansharp -- -i <path-to-csharp-project>
 dotnet run --project src/Cansharp -- -i <path> -o /tmp/out -a 2 \
   --namespace online-boutique --application payments
 
+# repository artifacts (manifests, config, Docker files) are always in analysis.json;
+# add their full text and config-key values with --artifact-text
+dotnet run --project src/Cansharp -- -i <path> -o /tmp/out -a 2 --artifact-text
+
 # Neo4j projection (Cypher) — always full depth, CS_CALLS overlay at L2+
 dotnet run --project src/Cansharp -- -i <path> -o /tmp/out -a 2 --emit neo4j
 ```

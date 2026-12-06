@@ -38,6 +38,9 @@ public sealed class Analyzer(string version)
         foreach (var file in files)
             symbolTable[file.FileKey] = builder.BuildModule(file);
 
+        // Repository artifact layer (artifacts spec): parse-only, identical at every level.
+        var repo = new Cansharp.Artifacts.ArtifactCollector(canId, opts.ArtifactText).Collect(opts.Input);
+
         var app = new Application
         {
             Id = canId.ApplicationId,
@@ -45,6 +48,8 @@ public sealed class Analyzer(string version)
             ApplicationName = identity.Application,
             IdentityNamespace = identity.Namespace,
             SymbolTable = symbolTable,
+            Artifacts = repo.Artifacts.Count > 0 ? repo.Artifacts : null,
+            Dependencies = repo.Dependencies.Count > 0 ? repo.Dependencies : null,
         };
 
         // L2 (-a 2 ⇒ -a 1): resolver call_graph + callee backfill + external_symbols. A pure
@@ -58,6 +63,10 @@ public sealed class Analyzer(string version)
                 SymbolTable = l2.SymbolTable,
                 CallGraph = l2.Edges.Count > 0 ? l2.Edges : null,
                 ExternalSymbols = l2.Externals.Count > 0 ? l2.Externals : null,
+                // Artifacts spec decision 11: namespaces each NuGet dependency supplied (L2+).
+                Dependencies = app.Dependencies is null ? null
+                    : Cansharp.Artifacts.ProvidesImports.Fill(app.Dependencies, opts.Input,
+                        canId.ApplicationRoot + "/artifact/", l2.BoundNamespaces),
             };
         }
 
