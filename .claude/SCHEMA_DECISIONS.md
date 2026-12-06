@@ -54,6 +54,11 @@ surface change. Anchored on codeanalyzer-go L2 + Java/Python SDK models.
 - **D-L2-indirect.** Delegate / event / lambda-value invocation: `callee: null` +
   `is_dynamic`, **no `call_graph` edge** (intentional non-resolution, not a gap). Not resolved
   to the delegate `Invoke`. L4 points-to may resolve later. Go function-value parity.
+  **C# `dynamic`** (#13, 2026-12-06): a call Roslyn can't bind because `dynamic` defers binding to
+  run time is `is_dynamic` too. That covers a dynamic receiver (`d.M()`, `((dynamic)x).M()`) and a
+  dynamic argument with several overloads in play. A dynamic-argument call Roslyn still binds to
+  *one* method keeps its callee and edge (user decision, so no correct edge is lost). A genuine
+  binding failure stays unflagged.
 - **D-L2-weight.** One `call_graph` edge per caller→callee pair; `weight` = number of call
   sites (accumulated). Per-site detail stays in `body` call nodes. Go precedent.
 - **D-L2-callsite-context** (amended 2026-11-11, after re-checking the **Java** analyzer). The

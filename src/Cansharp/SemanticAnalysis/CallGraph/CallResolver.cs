@@ -53,7 +53,12 @@ internal sealed class CallResolver(
 
         var info = model.GetSymbolInfo(inv);
         if (info.Symbol is not IMethodSymbol method)
-            return node; // honest unresolved gap — callee stays null, no edge
+        {
+            // #13: no method because C# `dynamic` defers the binding to run time (a dynamic receiver,
+            // or a dynamic argument with several overloads in play) — a run-time-value call, not a
+            // binding failure (D-L2-indirect). Anything else stays an honest unresolved gap.
+            return IsLateBound(inv, info) ? node with { IsDynamic = true } : node;
+        }
 
         // D-L2-callsite-context: receiver's declared type (absent for static/free calls). Captured
         // from the ORIGINAL call-site method (before extension reduction) so an extension call
@@ -209,6 +214,15 @@ internal sealed class CallResolver(
         }
         return id;
     }
+
+    /// <summary>
+    /// The invocation is bound at run time by C# `dynamic`: Roslyn reports it as a dynamic invocation
+    /// operation, or names its candidates as late-bound. Only consulted when no method was bound, so a
+    /// dynamic-argument call Roslyn still binds to one method keeps its callee (#13).
+    /// </summary>
+    private bool IsLateBound(InvocationExpressionSyntax inv, SymbolInfo info) =>
+        info.CandidateReason == CandidateReason.LateBound
+        || model.GetOperation(inv) is Microsoft.CodeAnalysis.Operations.IDynamicInvocationOperation;
 
     /// <summary>
     /// A call through a runtime value: invoking a delegate/event instance or a local/Func&lt;T&gt;
