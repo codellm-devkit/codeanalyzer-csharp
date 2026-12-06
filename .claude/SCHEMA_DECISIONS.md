@@ -124,6 +124,16 @@ Design loop run node by node with the user. Not yet implemented; ships together 
 - **D-primary-base-call** (decision 19). The `: Base(args)` in a primary constructor's base list is a call node (`is_constructor_call`) resolved to the base `.ctor`, the same as an explicit `: base(..)`.
 - **D-init-per-file** (decision 20). A partial type's initializers in a non-owner file go to `<init>$N()` / `<clinit>$N()` with `declared_in`, where N = that file's first 1-based position in `parts`. `@` and file keys are excluded from the key: `@` is the body-local delimiter, and file keys contain `/`.
 
+## Repository artifacts, dependencies and config (designed 2026-12-06; spec `docs/design/specs/v2-csharp-artifacts.md`)
+
+Design loop run node by node with the user (decisions 1–21 in the spec). It adopts the siblings' artifact vocabulary (Python origin; Go, Java, TS):
+- `application.artifacts` is a map of recognized files, with neutral ids `can://<ns>/<app>/artifact/<path>`; `source` is off by default (`--artifact-text`).
+- `application.dependencies` holds NuGet `<PackageReference>`s as `pkg:nuget/<lowercased id>`, with `locked_version` from `packages.lock.json` or else `project.assets.json` (`prov: installed-metadata`).
+- `config_keys` are dotted. `config_uses` / `config_reads_unresolved` start at `-a 2`, driven by a rules file, with the `__` env mapping.
+- The neutral Neo4j layer is projected now.
+
+C#-only additions: dependency `kind: "project"` with a `target` field, for `<ProjectReference>`. Not implemented yet; ships in 0.2.0.
+
 ## Deferred (NOT in the L2 build)
 
 - **D-cfg.** C#-specific CFG edge kinds `await_resume` / `yield_resume` are **deferred to the L3
