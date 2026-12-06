@@ -33,7 +33,8 @@ public sealed class CallGraphBuilder(CanId canId, TypeIdentity identity)
     public sealed record Result(
         Dictionary<string, Module> SymbolTable,
         List<CallGraphEdge> Edges,
-        Dictionary<string, ExternalSymbol> Externals);
+        Dictionary<string, ExternalSymbol> Externals,
+        HashSet<(string Assembly, string Namespace)> BoundNamespaces);
 
     /// <summary>
     /// Resolve every call site recorded at L1. <paramref name="scopes"/> is the L1 builder's
@@ -46,6 +47,7 @@ public sealed class CallGraphBuilder(CanId canId, TypeIdentity identity)
     {
         var knownIds = CollectCallableIds(symbolTable);
         var externals = new Dictionary<string, ExternalSymbol>();
+        var bound = new HashSet<(string Assembly, string Namespace)>();
         var edgeWeight = new Dictionary<(string src, string dst), int>();
         var edgeOrder = new List<(string src, string dst)>();
 
@@ -67,7 +69,7 @@ public sealed class CallGraphBuilder(CanId canId, TypeIdentity identity)
                 Weight = edgeWeight[k],
             })
             .ToList();
-        return new Result(newTable, edges, externals);
+        return new Result(newTable, edges, externals, bound);
 
         Dictionary<string, TypeNode>? ResolveTypes(Dictionary<string, TypeNode>? types)
         {
@@ -81,7 +83,7 @@ public sealed class CallGraphBuilder(CanId canId, TypeIdentity identity)
                     callables = new Dictionary<string, Callable>(type.Callables.Count);
                     foreach (var (sig, c) in type.Callables)
                         callables[sig] = c.Body is { Count: > 0 } && scopes.TryGetValue(c.Id, out var sc)
-                            ? new CallResolver(canId, identity, sc.Model, knownIds, externals, Record)
+                            ? new CallResolver(canId, identity, sc.Model, knownIds, externals, bound, Record)
                                 .ResolveCallable(c, sc.Nodes)
                             : c;
                 }

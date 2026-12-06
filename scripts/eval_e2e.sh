@@ -33,6 +33,7 @@
 #                   Default 0 (additive MERGE; stale nodes are reported, not failed).
 #   E2E_INDEXES     1 (default) = CREATE INDEX IF NOT EXISTS on (:<Label>).id for the labels
 #                   graph.cypher MATCHes on, so the load is not a label scan per statement.
+#   ARTIFACT_TEXT   1 = pass --artifact-text (artifact source + config-key values). Default 0.
 #   CYPHER_SHELL    cypher-shell binary (auto-detected when unset). When it cannot be found or
 #                   connected, the graph checks are reported as skipped.
 #
@@ -111,6 +112,7 @@ else
   echo "   built $BUILD/Cansharp.dll from $REPO"
 fi
 ID_FLAGS=( --application "$APP_NAME" --namespace "$APP_NS" )
+[ "${ARTIFACT_TEXT:-0}" = "1" ] && ID_FLAGS+=( --artifact-text )
 
 step "2/6 analysis.json (-a $LEVEL)"
 t0=$(date +%s)
@@ -191,10 +193,13 @@ else
 
   if [ "${EAGER:-0}" = "1" ]; then
     gone=$(scalar "MATCH (n:CsNode) WHERE $scope WITH n LIMIT 10000000 DETACH DELETE n RETURN count(*) AS c")
+    # This app's config keys are unmarked but live under its prefix; shared :Package nodes stay.
+    keys=$(scalar "MATCH (n:ConfigKey) WHERE $scope WITH n LIMIT 10000000 DETACH DELETE n RETURN count(*) AS c")
+    gone=$(( ${gone:-0} + ${keys:-0} ))
     info "EAGER=1: purged ${gone:-0} :CsNode nodes under $prefix"
   fi
   if [ "${E2E_INDEXES:-1}" = "1" ]; then
-    for l in CsNode Application Module Type Callable Field External; do
+    for l in CsNode Application Module Type Callable Field External Artifact Package ConfigKey; do
       shell "CREATE INDEX cldk_e2e_cs_${l}_id IF NOT EXISTS FOR (n:$l) ON (n.id)" >/dev/null || true
     done
     shell "CALL db.awaitIndexes(300)" >/dev/null || true
@@ -209,7 +214,12 @@ else
   # Per-label node counts: exact under EAGER=1, at-least otherwise (earlier runs may linger).
   for l in $(jq_py '" ".join(sorted(d["labels"]))'); do
     want=$(jq_py "d['labels']['$l']")
-    got=$(scalar "MATCH (n:CsNode:$l) WHERE $scope RETURN count(n) AS c")
+    case "$l" in
+      # Neutral, cross-analyzer nodes carry no :CsNode marker (artifacts spec decision 19).
+      Package)   got=$(scalar "MATCH (a:CsNode:Artifact)-[:DECLARES_DEPENDENCY|LOCKS]->(p:Package) WHERE a.id STARTS WITH '$prefix' RETURN count(DISTINCT p) AS c") ;;
+      ConfigKey) got=$(scalar "MATCH (n:ConfigKey) WHERE $scope RETURN count(n) AS c") ;;
+      *)         got=$(scalar "MATCH (n:CsNode:$l) WHERE $scope RETURN count(n) AS c") ;;
+    esac
     if [ "${got:-0}" = "$want" ]; then pass "$l: $got nodes"
     elif [ "${EAGER:-0}" != "1" ] && [ "${got:-0}" -gt "$want" ]; then
       info "$l: $got nodes in DB, $want in this run (stale nodes from earlier runs; use EAGER=1 to reload)"
@@ -217,7 +227,7 @@ else
   done
   for r in $(jq_py '" ".join(sorted(d["rels"]))'); do
     want=$(jq_py "d['rels']['$r']")
-    got=$(scalar "MATCH (n:CsNode)-[r:$r]->(:CsNode) WHERE $scope RETURN count(r) AS c")
+    got=$(scalar "MATCH (n:CsNode)-[r:$r]->() WHERE $scope RETURN count(r) AS c")
     if [ "${got:-0}" = "$want" ]; then pass "$r: $got relationships"
     elif [ "${EAGER:-0}" != "1" ] && [ "${got:-0}" -gt "$want" ]; then
       info "$r: $got in DB, $want in this run (stale; use EAGER=1)"
@@ -233,7 +243,7 @@ else
   dups=$(scalar "MATCH (n:CsNode) WHERE $scope WITH n.id AS id, count(*) AS k WHERE k > 1 RETURN count(id) AS c")
   [ "${dups:-0}" = "0" ] && pass "no duplicate ids (composite-key MERGE did not fork a node)" \
     || bad "$dups ids are held by more than one node (MERGE keyed on id + properties forked them)"
-  parents=$(scalar "MATCH (n:CsNode) WHERE $scope AND NOT n:Application AND NOT n:External
+  parents=$(scalar "MATCH (n:CsNode) WHERE $scope AND NOT n:Application AND NOT n:External AND NOT n:Artifact
     WITH n, COUNT { (p:CsNode)-[:CS_HAS_MODULE|CS_DECLARES|CS_HAS_METHOD|CS_HAS_FIELD]->(n) } AS k
     WHERE k <> 1 RETURN count(n) AS c")
   [ "${parents:-0}" = "0" ] && pass "every module/type/callable/field has exactly one containment parent" \

@@ -77,6 +77,17 @@ answer that differs from the recommended option.
     2. Config reads (14–17), which depend on the first.
 21. **Release: in 0.2.0 (≠rec).** 0.2.0 waits for both PRs, as well as Group D (#10), the release pipeline (#12) and #14.
 
+## 3a. Implementation notes (PR 1, #16)
+
+Choices the design loop left open, made to match a sibling:
+- **`extraction`** follows Python/TS: it says how completely the artifact's structured content was extracted (dependencies for manifests and lockfiles, keys for config files). It's `none` for formats with nothing to extract (Dockerfile, `.sln`, `global.json`). Go writes `full` everywhere, which is the divergence.
+- **YAML keys use a best-effort block-subset reader**: mappings, `- ` sequences and scalars. A third-party YAML package wasn't approved. Flow collections, anchors and aliases, tags and block scalars (`run: |`) are skipped, and the artifact is marked `extraction: partial` rather than guessed. A dot inside an original key (`Logging.LogLevel.Microsoft.AspNetCore`) is indistinguishable from nesting; that's inherent to dotted keys, Python included.
+- **Multi-document YAML** (user decision, found on pitstop's k8s manifests): in a file with 2+ `---`-separated documents, every key gets its document index as a leading segment (`0.apiVersion`, `1.metadata.name`), the same `.N.` convention arrays use. Single-document files keep plain keys. As a general guard, a repeated key (e.g. a duplicate JSON property) keeps its first occurrence and marks the artifact `partial`, so a config-key id is never emitted twice.
+- **Captured text drops a leading UTF-8 BOM**, and spans index the captured text. `sha256` and `size_bytes` are still computed over the raw file bytes.
+- **Test projects** (→ `kind: dev`) are recognized by `Sdk="MSTest.Sdk"`, `IsTestProject` (in the project or an enclosing `Directory.Build.props`), or a test-framework package (`Microsoft.NET.Test.Sdk`, xunit, NUnit, MSTest, TUnit).
+- **`LOCKS`** edges come only from a real `packages.lock.json` artifact. Versions taken from `obj/project.assets.json` stay JSON-only (`locked_version`), because restore output isn't an artifact.
+- **Cypher string literals escape `\n` / `\r` / `\t`**, so artifact `source` keeps each statement on one line. `:Package` nodes are emitted once each, even when declared by several projects.
+
 ## 4. Acceptance gates
 
 1. A fixture with a csproj (direct, central-managed, `PrivateAssets="all"` and test-project packages), a `ProjectReference`, `packages.lock.json`, appsettings, `.env`, a Dockerfile and a `wwwroot/lib` file. The exact sets of artifacts, roles, dependencies, `kind`, `locked_version`, `prov` and `target` match ground truth, and `wwwroot` is absent.

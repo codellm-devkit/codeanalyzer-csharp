@@ -15,5 +15,8 @@ public sealed record AnalysisOptions
     public string? Namespace { get; init; }
 
     public bool SkipTests { get; init; } = true;
+
+    // Artifacts spec decision 3: artifact `source` (and config-key `value`) only when asked for.
+    public bool ArtifactText { get; init; }
     public int Verbosity { get; init; }
 }

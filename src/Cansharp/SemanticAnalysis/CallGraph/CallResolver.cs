@@ -20,6 +20,7 @@ internal sealed class CallResolver(
     SemanticModel model,
     HashSet<string> knownIds,
     Dictionary<string, ExternalSymbol> externals,
+    HashSet<(string Assembly, string Namespace)> boundNamespaces,
     Action<string, string> recordEdge)
 {
     /// <summary>Resolve one callable's call sites; rebuild its body with callee backfilled.</summary>
@@ -185,6 +186,9 @@ internal sealed class CallResolver(
             ? ns.ToDisplayString()
             : method.ContainingAssembly?.Name ?? "unknown";
         string id = $"{canId.ApplicationRoot}/@external/{CanId.Encode(module)}/{CanId.Encode(sig)}";
+        // Artifacts spec decision 11: which namespaces each referenced assembly supplied.
+        if (method.ContainingAssembly?.Name is { } asm && method.ContainingType?.ContainingNamespace is { IsGlobalNamespace: false } bns)
+            boundNamespaces.Add((asm, bns.ToDisplayString()));
 
         if (!externals.ContainsKey(id))
         {
